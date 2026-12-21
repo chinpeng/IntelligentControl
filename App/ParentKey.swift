@@ -2,6 +2,17 @@ import Foundation
 import Security
 
 extension ParentKey {
+    private static func keychainError(_ status: OSStatus) -> ControlError {
+        switch status {
+        case errSecMissingEntitlement:
+            return ControlError("当前构建缺少钥匙串权限，请用 Xcode 正常运行应用，或检查签名配置。")
+        case errSecInteractionNotAllowed:
+            return ControlError("钥匙串暂不可用，请解锁 iPad 后重试。")
+        default:
+            return ControlError("无法访问家长密钥（\(status)），请重试。")
+        }
+    }
+
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: Bundle.main.bundleIdentifier! + ".parent",
@@ -14,9 +25,8 @@ extension ParentKey {
         var data: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &data)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let bytes = data as? Data else {
-            throw ControlError("钥匙串暂不可用，请解锁 iPad 后重试。")
-        }
+        guard status == errSecSuccess else { throw keychainError(status) }
+        guard let bytes = data as? Data else { throw ControlError("无法读取已保存的家长密钥。") }
         return try JSONDecoder().decode(ParentKey.self, from: bytes)
     }
 
@@ -41,6 +51,6 @@ extension ParentKey {
         } else {
             result = SecItemUpdate(Self.query as CFDictionary, values as CFDictionary)
         }
-        guard result == errSecSuccess else { throw ControlError("家长密钥未保存，请重试。") }
+        guard result == errSecSuccess else { throw Self.keychainError(result) }
     }
 }

@@ -140,6 +140,7 @@ struct IntelligentControlApp: App {
 
 struct Home: View {
     @EnvironmentObject private var model: AppModel
+    private var showingQuiz: Bool { model.state?.quiz != nil }
 
     var body: some View {
         NavigationStack {
@@ -148,7 +149,9 @@ struct Home: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 24) {
-                        Image(systemName: "book.closed.fill").font(.system(size: 54)).foregroundStyle(.indigo)
+                        if !showingQuiz {
+                            Image(systemName: "book.closed.fill").font(.system(size: 54)).foregroundStyle(.indigo)
+                        }
                         content
                         if let issue = model.issue { Text(issue).foregroundStyle(.red) }
                     }
@@ -156,7 +159,7 @@ struct Home: View {
                     .padding(32)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
                     .padding()
-                    .padding(.top, 48)
+                    .padding(.top, showingQuiz ? 0 : 48)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -226,18 +229,29 @@ struct Home: View {
 private struct Exercise: View {
     let question: Question
     let submit: (Command) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var answer = ""
+
+    private func submitAnswer() {
+        guard !Prompt.normalize(answer).isEmpty else { return }
+        submit(.answer(question.id, answer))
+    }
 
     var body: some View {
         Text(question.prompt.text).font(.largeTitle.bold())
         if question.options.isEmpty {
-            TextField("在这里填写", text: $answer)
-                .font(.title2).textFieldStyle(.roundedBorder)
-                .keyboardType(question.card.numeric ? .numberPad : .default)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-            Button("提交答案") { submit(.answer(question.id, answer)) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(Prompt.normalize(answer).isEmpty)
+            // Keep submit beside the focused field above the landscape keyboard.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            layout {
+                TextField("在这里填写", text: $answer)
+                    .font(.title2).textFieldStyle(.roundedBorder)
+                    .keyboardType(question.card.numeric ? .numberPad : .default)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .submitLabel(.done).onSubmit(submitAnswer)
+                Button("提交答案", action: submitAnswer)
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(Prompt.normalize(answer).isEmpty)
+            }
         } else {
             ForEach(question.options, id: \.self) { option in
                 Button { submit(.answer(question.id, option)) } label: {
