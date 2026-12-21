@@ -34,13 +34,14 @@ final class AppModel: ObservableObject {
     func refresh() async {
         do {
             let key = try ParentKey.load()
-            enrolled = key != nil
+            if enrolled != (key != nil) { enrolled = key != nil }
             if key?.confirmed == true {
                 let due = ContinuousClock.now >= nextCheckpoint
-                state = try await local.run(.refresh(authorized: authorized), checkpoint: due)
+                let refreshed = try await local.run(.refresh(authorized: authorized), checkpoint: due)
+                if state != refreshed { state = refreshed }
                 if due { nextCheckpoint = .now.advanced(by: .seconds(60)) }
             }
-            unavailable = nil
+            if unavailable != nil { unavailable = nil }
         } catch {
             unavailable = error.localizedDescription
         }

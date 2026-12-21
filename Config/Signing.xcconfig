@@ -3,6 +3,7 @@ IC_BUNDLE_ID = com.chinpeng.IntelligentControl
 DEVELOPMENT_TEAM =
 #include? "Local.xcconfig"
 IC_GROUP = group.$(IC_BUNDLE_ID)
+PRODUCT_NAME = $(TARGET_NAME)
 CODE_SIGN_STYLE = Automatic
 IPHONEOS_DEPLOYMENT_TARGET = 17.4
 SDKROOT = iphoneos

@@ -10,6 +10,7 @@ typealias AppToken = String
 protocol Monitoring {
     func start(id: String, apps: Set<AppToken>, minutes: Int, exemptionEnd: Date?) throws
     func isRegistered(_ id: String) -> Bool
+    var shielded: Set<AppToken> { get }
     func shield(_ apps: Set<AppToken>)
     func retire(except id: String?)
 }
@@ -69,11 +70,15 @@ struct ControlState: Codable, Equatable {
 
         switch command {
         case .refresh(let allowed):
-            let restored = !authorized && allowed
             authorized = allowed
             guard allowed else { return [] }
-            if failure == nil, !apps.isEmpty, quiz == nil || exemptionEnd != nil {
-                rearm = restored || activity.map { !monitor.isRegistered($0) } ?? true
+            if failure == nil, !apps.isEmpty, quiz == nil, exemptionEnd == nil,
+               !monitor.shielded.isDisjoint(with: apps) {
+                // The callback may have been terminated after shielding, before COMMIT.
+                quiz = Challenge(count: bank.count)
+                records.append(.threshold)
+            } else if failure == nil, !apps.isEmpty, quiz == nil || exemptionEnd != nil {
+                rearm = activity.map { !monitor.isRegistered($0) } ?? true
             }
         case .threshold(let id):
             guard activity == id, !apps.isEmpty, exemptionEnd == nil, quiz == nil else { return [] }
@@ -125,7 +130,9 @@ struct ControlState: Codable, Equatable {
             guard authorized, !apps.isEmpty, exemptionEnd == nil, (15...1439).contains(length) else {
                 throw ControlError("请先授权、勾选应用，并选择 15–1439 分钟。")
             }
-            newEnd = now.addingTimeInterval(Double(length) * 60)
+            // DeviceActivitySchedule uses whole seconds. Never truncate the end
+            // earlier than the persisted deadline and miss the only end callback.
+            newEnd = Date(timeIntervalSince1970: ceil(now.timeIntervalSince1970) + Double(length) * 60)
             rearm = true
         }
 
@@ -148,7 +155,12 @@ struct ControlState: Codable, Equatable {
                 registeredAt = now
                 exemptionEnd = end
                 failure = nil
-                records.append(end == nil ? .registered : .exemption)
+                if end == nil {
+                    records.append(.registered)
+                    release = release || quiz?.completed == true
+                } else if newEnd != nil {
+                    records.append(.exemption)
+                }
             } catch {
                 failure = "未能注册监控，请重试：\(error.localizedDescription)"
                 release = false

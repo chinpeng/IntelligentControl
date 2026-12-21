@@ -44,6 +44,8 @@ struct SystemMonitor: Monitoring {
 
     func isRegistered(_ id: String) -> Bool { center.activities.contains(.init(id)) }
 
+    var shielded: Set<AppToken> { settings.shield.applications ?? [] }
+
     func shield(_ apps: Set<AppToken>) {
         let desired = apps.isEmpty ? nil : apps
         if settings.shield.applications != desired { settings.shield.applications = desired }

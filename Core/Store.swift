@@ -58,6 +58,11 @@ final class Store {
         defer { flock(fd, LOCK_UN) }
 
         let previous = try load()
+        switch command {
+        case .threshold(let id), .boundary(let id):
+            guard id == previous.activity else { return previous }
+        default: break
+        }
         var state = previous
         let records = try state.apply(command, now: now, monitor: monitor)
         // Never lift a shield before the next schedule and durable state exist.
@@ -76,7 +81,7 @@ final class Store {
                 throw error
             }
         }
-        if state.authorized && state.blockedApps.isEmpty {
+        if state.authorized && state.blockedApps.isEmpty && previous != state {
             monitor.shield([])
         }
         if previous.activity != state.activity {
@@ -100,7 +105,15 @@ final class Store {
               sqlite3_step(statement) == SQLITE_ROW, let bytes = sqlite3_column_blob(statement, 0)
         else { throw ControlError("找不到管控记录，未解除屏蔽。") }
         let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-        return try JSONDecoder().decode(ControlState.self, from: data)
+        let state = try JSONDecoder().decode(ControlState.self, from: data)
+        guard state.bank.isValid, state.apps.count <= 50, (1...1439).contains(state.minutes) else {
+            throw ControlError("管控数据不完整，请联系家长。")
+        }
+        if let question = state.quiz?.question,
+           !question.card.valid || !question.card.prompts.indices.contains(question.index) {
+            throw ControlError("当前题目损坏，未解除屏蔽。")
+        }
+        return state
     }
 
     private func save(_ state: ControlState, initial: Bool) throws {
@@ -110,7 +123,8 @@ final class Store {
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw problem }
         try data.withUnsafeBytes { bytes in
-            guard sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil) == SQLITE_OK,
+            let copyBytes = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            guard sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), copyBytes) == SQLITE_OK,
                   sqlite3_step(statement) == SQLITE_DONE else { throw problem }
         }
     }
