@@ -51,6 +51,12 @@ final class AppModel: ObservableObject {
         guard var key = try ParentKey.load() else { throw ControlError("请先设置 PIN。") }
         try key.verify(input)
         if let code = key.recoveryToSave { return code }
+        // Keychain credentials can outlive the App Group container. Never
+        // start a session backed by absent or stale control data.
+        if state == nil || unavailable != nil { await refresh() }
+        guard state != nil, unavailable == nil else {
+            throw ControlError("PIN 验证通过，但无法读取管控数据。请核对 App Group 和原安装配置后重试。")
+        }
         beginSession()
         return nil
     }
