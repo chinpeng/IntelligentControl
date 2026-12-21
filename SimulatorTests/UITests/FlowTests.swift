@@ -56,7 +56,7 @@ final class FlowTests: XCTestCase {
         tap("提交答案")
     }
 
-    private func parent() {
+    private func parent(scrollToActions: Bool = false) {
         tap("家长入口")
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -64,6 +64,7 @@ final class FlowTests: XCTestCase {
         field.typeText("246810")
         tap("进入家长页")
         XCTAssertTrue(app.navigationBars["家长设置"].waitForExistence(timeout: 5))
+        if scrollToActions { app.swipeUp() }
     }
 
     private func report(thresholds: Int, failures: Int) {
@@ -134,13 +135,66 @@ final class FlowTests: XCTestCase {
         text("家长跳过 / 豁免、0 / 0")
     }
 
+    func testPickerRejectsUnsupportedSelectionsAndKeepsDraftUntilSaved() async throws {
+        XCUIDevice.shared.orientation = .portrait
+        launch("first")
+        parent()
+        tap("勾选应用（已选 2 个）")
+        text("应用 2 个 · 分类 0 个 · 网站 0 个")
+        tap("模拟应用 A")
+        tap("模拟应用 B")
+        text("没有选中应用。请展开分类，勾选具体的应用。")
+        XCTAssertFalse(app.buttons["完成"].isEnabled)
+        tap("模拟分类")
+        text("应用 0 个 · 分类 1 个 · 网站 0 个")
+        text("请取消整类和网站的勾选，展开分类后逐个选择应用。")
+        XCTAssertFalse(app.buttons["完成"].isEnabled)
+        tap("模拟分类")
+        tap("模拟应用 C")
+        tap("模拟网站")
+        text("应用 1 个 · 分类 0 个 · 网站 1 个")
+        XCTAssertFalse(app.buttons["完成"].isEnabled)
+        tap("取消")
+        check("quiz_required", blocked: true, releases: 0)
+
+        tap("勾选应用（已选 2 个）")
+        tap("模拟应用 A")
+        tap("完成")
+        text("清单未保存 · 已保存 2 个应用")
+        // Cross at least one four-second foreground refresh.
+        try await Task.sleep(for: .seconds(5))
+        check("quiz_required", blocked: true, releases: 0)
+        tap("勾选应用（已选 1 个）")
+        tap("模拟应用 C")
+        tap("取消")
+        tap("勾选应用（已选 1 个）")
+        text("应用 1 个 · 分类 0 个 · 网站 0 个")
+        tap("完成")
+        tap("保存清单与阈值")
+        tap("好")
+        check("quiz_required", blocked: true, releases: 0, scope: "B")
+
+        launch()
+        check("quiz_required", blocked: true, releases: 0, scope: "B")
+        parent()
+        tap("勾选应用（已选 1 个）")
+        tap("清空草稿")
+        tap("保存清单与阈值")
+        tap("取消")
+        check("quiz_required", blocked: true, releases: 0, scope: "B")
+        tap("保存清单与阈值")
+        tap("清空并停止监控")
+        tap("好")
+        check("needs_setup", blocked: false, releases: 1, registered: false)
+    }
+
     func testAuthorizationRecoveryRequiresReselectionAndRestoresProgress() throws {
         XCUIDevice.shared.orientation = .portrait
         launch("first")
         try solveRecall()
         text("第 2 / 2 题 · 数学")
         let pending = try question()
-        parent()
+        parent(scrollToActions: true)
         tap("开始一次性豁免")
         check("unrestricted_once", blocked: false, releases: 1)
 
@@ -157,7 +211,10 @@ final class FlowTests: XCTestCase {
         text("还未勾选应用")
         check("needs_setup", blocked: false, releases: 1, registered: false)
         parent()
-        tap("模拟重新勾选 C 并保存")
+        tap("勾选应用（已选 0 个）")
+        tap("模拟应用 C")
+        tap("完成")
+        tap("保存清单与阈值")
         tap("好")
         tap("锁定并退出")
         check("quiz_required", blocked: true, releases: 1, scope: "C")
@@ -178,7 +235,7 @@ final class FlowTests: XCTestCase {
         launch("first")
         check("quiz_required", blocked: true, releases: 0)
         let pending = try question().prompt
-        parent()
+        parent(scrollToActions: true)
         tap("开始一次性豁免")
         text("家长已临时放行")
         check("unrestricted_once", blocked: false, releases: 1)
@@ -194,7 +251,7 @@ final class FlowTests: XCTestCase {
         check("quiz_required", blocked: true, releases: 1)
 
         launch(seconds: 901, fail: true)
-        parent()
+        parent(scrollToActions: true)
         tap("跳过本轮答题并重新计时")
         text("未能注册监控，请重试：模拟注册故障")
         tap("好")
@@ -204,7 +261,7 @@ final class FlowTests: XCTestCase {
         tap("重试注册")
         text(pending)
         check("quiz_required", blocked: true, releases: 1)
-        parent()
+        parent(scrollToActions: true)
         tap("跳过本轮答题并重新计时")
         text("本轮可以使用")
         check("idle_allowed", blocked: false, releases: 2)

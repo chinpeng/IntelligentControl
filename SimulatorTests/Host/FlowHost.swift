@@ -33,7 +33,7 @@ private final class SimulatedMonitor: Monitoring {
     var shielded: Set<String> { snapshot.shielded }
 
     func start(id: String, apps: Set<String>, minutes: Int, exemptionEnd: Date?) throws {
-        precondition((apps == ["A", "B"] || apps == ["C"]) && minutes == 5)
+        precondition(!apps.isEmpty && apps.isSubset(of: ["A", "B", "C"]) && (1...1439).contains(minutes))
         if AppRuntime.failRegistration { throw ControlError("模拟注册故障") }
         snapshot.registrations.insert(id)
     }
@@ -88,18 +88,45 @@ enum AppRuntime {
 }
 
 struct DeviceSettings: View {
-    @EnvironmentObject private var model: AppModel
     let state: ControlState
     let run: (@escaping () async throws -> String) -> Void
     var body: some View {
         Text("模拟监控 · 不会屏蔽任何应用")
-        if state.authorized, state.apps.isEmpty {
-            Button("模拟重新勾选 C 并保存") {
-                run {
-                    try await model.send(.configure(["C"], state.minutes))
-                    return "已保存。"
+    }
+}
+
+struct DeviceSelection {
+    let includeEntireCategory: Bool
+    var applicationTokens: Set<String> = []
+    var categoryTokens: Set<String> = []
+    var webDomainTokens: Set<String> = []
+}
+
+struct DeviceAppLabel: View {
+    let token: AppToken
+    var body: some View { Text("模拟应用 \(token)") }
+}
+
+struct DevicePicker: View {
+    @Binding var selection: DeviceSelection
+
+    var body: some View {
+        List {
+            Section("模拟选择 · 不会读取或屏蔽真实应用") {
+                ForEach(["A", "B", "C"], id: \.self) { app in
+                    item("模拟应用 \(app)", token: app, tokens: $selection.applicationTokens)
                 }
+                item("模拟分类", token: "category", tokens: $selection.categoryTokens)
+                item("模拟网站", token: "web", tokens: $selection.webDomainTokens)
             }
+        }
+    }
+
+    private func item(_ name: String, token: String, tokens: Binding<Set<String>>) -> some View {
+        Button {
+            if !tokens.wrappedValue.insert(token).inserted { tokens.wrappedValue.remove(token) }
+        } label: {
+            Label(name, systemImage: tokens.wrappedValue.contains(token) ? "checkmark.circle.fill" : "circle")
         }
     }
 }

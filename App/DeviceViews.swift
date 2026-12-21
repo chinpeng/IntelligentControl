@@ -5,20 +5,8 @@ import UserNotifications
 
 struct DeviceSettings: View {
     @EnvironmentObject private var model: AppModel
-    @State private var selection: FamilyActivitySelection
-    @State private var minutes: Int
-    @State private var pickApps = false
     let state: ControlState
     let run: (@escaping () async throws -> String) -> Void
-
-    init(state: ControlState, run: @escaping (@escaping () async throws -> String) -> Void) {
-        self.state = state
-        self.run = run
-        var current = FamilyActivitySelection()
-        current.applicationTokens = state.apps
-        _selection = State(initialValue: current)
-        _minutes = State(initialValue: state.minutes)
-    }
 
     var body: some View {
         Section {
@@ -40,33 +28,6 @@ struct DeviceSettings: View {
         } footer: {
             Text("个人授权可在系统设置中撤销。屏幕使用时间密码与本应用的家长 PIN 不同。重新授权后请重新勾选并保存。家长页 5 分钟后自动锁定。")
         }
-        Section {
-            Button("勾选应用（已选 \(selection.applicationTokens.count) 个）") { pickApps = true }
-                .disabled(!state.authorized)
-                .familyActivityPicker(isPresented: $pickApps, selection: $selection)
-            ForEach(Array(selection.applicationTokens), id: \.self) { token in Label(token) }
-            Stepper("每轮合计 \(minutes) 分钟", value: $minutes, in: 1...1439)
-            Button("保存清单与阈值") {
-                run {
-                    guard selection.categoryTokens.isEmpty && selection.webDomainTokens.isEmpty else {
-                        throw ControlError("请逐个勾选应用，不要勾选整个类别或网站。")
-                    }
-                    try await model.send(.configure(selection.applicationTokens, minutes))
-                    return "已保存。"
-                }
-            }
-            .disabled(!state.authorized)
-        } header: {
-            Text("应用范围")
-        } footer: {
-            Text("默认 5 分钟。最多 50 个，不要选择「答题时光」本身。清空保存后不监控；更改清单或时间重开一轮，待答题保留。")
-        }
-        .onChange(of: state.apps) { _, apps in
-            // The picker can outlive a revocation while this form stays open.
-            pickApps = false
-            selection = FamilyActivitySelection()
-            selection.applicationTokens = apps
-        }
     }
 
     private func authorize(_ member: FamilyControlsMember) {
@@ -77,6 +38,28 @@ struct DeviceSettings: View {
             return model.authorized ? "授权成功，请核对并保存清单。" : "未获授权。"
         }
     }
+}
+
+typealias DeviceSelection = FamilyActivitySelection
+
+struct DevicePicker: View {
+    @Binding var selection: DeviceSelection
+
+    var body: some View {
+        #if targetEnvironment(simulator)
+        Text("模拟器的分类可能为空。个人授权只列本机应用，不会列出实体 iPad 的应用。请在实体 iPad 上核对授权并选择。")
+            .font(.footnote).padding(.horizontal)
+        #else
+        Text("若所有分类都为空，请检查「设置 → 屏幕使用时间」中本应用的访问权限，再重新打开选择器。")
+            .font(.footnote).padding(.horizontal)
+        #endif
+        FamilyActivityPicker(selection: $selection)
+    }
+}
+
+struct DeviceAppLabel: View {
+    let token: AppToken
+    var body: some View { Label(token) }
 }
 
 struct DeviceUsage: View {

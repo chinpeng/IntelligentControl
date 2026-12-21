@@ -86,7 +86,8 @@ struct ParentPanel: View {
             Form {
                 if let state = model.state {
                     DeviceSettings(state: state, run: run)
-                        // Also discard an unsaved draft if the saved list was empty.
+                    AppScope(state: state, run: run)
+                        // Invalidate even an unsaved selection when access is lost.
                         .id(state.authorized)
                     Section {
                         NavigationLink("题库和出题规则") { BankEditor(bank: state.bank) }
@@ -136,6 +137,117 @@ struct ParentPanel: View {
             defer { busy = false }
             do { message = try await action() }
             catch { message = error.localizedDescription }
+        }
+    }
+}
+
+// The picker edits a private copy, then the parent reviews the draft before saving.
+// Only the explicit clear action can replace a saved scope with an empty one.
+private struct AppScope: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var apps: Set<AppToken>
+    @State private var minutes: Int
+    @State private var picking = false
+    @State private var clearing = false
+    let state: ControlState
+    let run: (@escaping () async throws -> String) -> Void
+
+    init(state: ControlState, run: @escaping (@escaping () async throws -> String) -> Void) {
+        self.state = state
+        self.run = run
+        _apps = State(initialValue: state.apps)
+        _minutes = State(initialValue: state.minutes)
+    }
+
+    var body: some View {
+        Section {
+            Button("勾选应用（已选 \(apps.count) 个）") { picking = true }
+                .disabled(!state.authorized)
+                .sheet(isPresented: $picking) {
+                    AppPicker(apps: apps) { apps = $0 }
+                }
+            if apps != state.apps {
+                Text("清单未保存 · 已保存 \(state.apps.count) 个应用").foregroundStyle(.secondary)
+            }
+            ForEach(Array(apps), id: \.self) { token in DeviceAppLabel(token: token) }
+            Stepper("每轮合计 \(minutes) 分钟", value: $minutes, in: 1...1439)
+            Button("保存清单与阈值") {
+                if apps.isEmpty && !state.apps.isEmpty { clearing = true }
+                else { save() }
+            }
+            .disabled(!state.authorized || (apps.isEmpty && state.apps.isEmpty))
+            .alert("清空已保存的清单并停止监控？", isPresented: $clearing) {
+                Button("清空并停止监控", role: .destructive) { save() }
+                Button("取消", role: .cancel) {}
+            }
+        } header: {
+            Text("应用范围")
+        } footer: {
+            Text("展开分类后逐个勾选应用，最多 50 个，不要选择「答题时光」本身。默认 5 分钟。更改清单或时间后重新计时，待答题保留。")
+        }
+        .onChange(of: state.apps) { _, saved in
+            picking = false
+            apps = saved
+        }
+    }
+
+    private func save() {
+        let command = Command.configure(apps, minutes)
+        run {
+            try await model.send(command)
+            return "已保存。"
+        }
+    }
+}
+
+private struct AppPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: DeviceSelection
+    let accept: (Set<AppToken>) -> Void
+
+    init(apps: Set<AppToken>, accept: @escaping (Set<AppToken>) -> Void) {
+        self.accept = accept
+        var initial = DeviceSelection(includeEntireCategory: false)
+        initial.applicationTokens = apps
+        _selection = State(initialValue: initial)
+    }
+
+    private var issue: String? {
+        if !selection.categoryTokens.isEmpty || !selection.webDomainTokens.isEmpty {
+            return "请取消整类和网站的勾选，展开分类后逐个选择应用。"
+        }
+        if selection.applicationTokens.isEmpty {
+            return "没有选中应用。请展开分类，勾选具体的应用。"
+        }
+        return selection.applicationTokens.count > 50 ? "最多选择 50 个应用。" : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Text("应用 \(selection.applicationTokens.count) 个 · 分类 \(selection.categoryTokens.count) 个 · 网站 \(selection.webDomainTokens.count) 个")
+                    .font(.headline)
+                if let issue { Text(issue).foregroundStyle(.secondary).padding(.horizontal) }
+                DevicePicker(selection: $selection)
+            }
+            .navigationTitle("勾选应用")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        guard issue == nil else { return }
+                        accept(selection.applicationTokens)
+                        dismiss()
+                    }.disabled(issue != nil)
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("清空草稿", role: .destructive) {
+                        accept([])
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 }
