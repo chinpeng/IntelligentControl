@@ -1,8 +1,10 @@
+import SQLite3
 import XCTest
 @testable import ControlCore
 
 private final class Recorder: Monitoring {
-    var active: String?
+    struct Registration { let exemptionEnd: Date? }
+    var registrations: [String: Registration] = [:]
     var minutes: Int?
     var watched = Set<String>()
     var shielded = Set<String>()
@@ -12,16 +14,16 @@ private final class Recorder: Monitoring {
         actions.append("start")
         if failing { throw ControlError("expected failure") }
         XCTAssertFalse(apps.isEmpty)
-        active = id
+        registrations[id] = Registration(exemptionEnd: exemptionEnd)
         watched = apps
         self.minutes = minutes
     }
-    func isRegistered(_ id: String) -> Bool { active == id }
+    func isRegistered(_ id: String) -> Bool { registrations.keys.contains(id) }
     func shield(_ apps: Set<String>) {
         shielded = apps
         actions.append(apps.isEmpty ? "clear" : "block")
     }
-    func retire(except id: String?) { active = id }
+    func retire(except id: String?) { registrations = registrations.filter { $0.key == id } }
 }
 
 final class ControlTests: XCTestCase {
@@ -76,7 +78,7 @@ final class ControlTests: XCTestCase {
 
     func testScopeLimitAndPendingReconfiguration() throws {
         XCTAssertEqual(try runCommand(.configure([], 5)).phase, .needsSetup)
-        XCTAssertNil(recorder.active)
+        XCTAssertTrue(recorder.registrations.isEmpty)
         XCTAssertThrowsError(try runCommand(.configure(Set((0...50).map(String.init)), 5)))
         XCTAssertThrowsError(try runCommand(.configure(apps, 0)))
         let original = try trigger()
@@ -105,6 +107,103 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(allowed.stats[.firstRight], 1)
         XCTAssertNil(allowed.quiz)
         XCTAssertTrue(recorder.shielded.isEmpty)
+    }
+
+    func testFailedScopeChangeDoesNotApplyOldThresholdToNewApps() throws {
+        let old = try XCTUnwrap(runCommand(.configure(apps, 5)).activity)
+        recorder.failing = true
+        let failure = try runCommand(.configure(["C"], 12))
+        XCTAssertEqual(failure.phase, .suspended)
+        XCTAssertEqual(recorder.shielded, ["C"])
+        XCTAssertEqual(try runCommand(.threshold(old)).stats[.threshold], 0)
+        recorder.failing = false
+        let retried = try runCommand(.retry)
+        XCTAssertEqual(retried.phase, .idle)
+        XCTAssertNil(retried.quiz)
+        XCTAssertEqual(recorder.watched, ["C"])
+        XCTAssertEqual(recorder.minutes, 12)
+        XCTAssertEqual(try runCommand(.boundary(old)), retried)
+    }
+
+    func testAbortedHistoryInsertRollsBackAnswerAndProvisionalSchedule() throws {
+        let blocked = try trigger()
+        let question = try XCTUnwrap(blocked.quiz?.question)
+        let old = try XCTUnwrap(blocked.activity)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(folder.appendingPathComponent("control.sqlite").path, &handle), SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        XCTAssertEqual(sqlite3_exec(handle, """
+            CREATE TRIGGER fail_history BEFORE INSERT ON history
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END;
+            """, nil, nil, nil), SQLITE_OK)
+        let answer = Command.answer(question.id, question.prompt.answer)
+        XCTAssertThrowsError(try runCommand(answer))
+        XCTAssertThrowsError(try runCommand(.configure(["C"], 9)))
+        XCTAssertEqual(recorder.shielded, apps)
+        XCTAssertEqual(Set(recorder.registrations.keys), [old])
+        XCTAssertEqual(sqlite3_exec(handle, "DROP TRIGGER fail_history", nil, nil, nil), SQLITE_OK)
+        db = try Store(directory: folder, monitor: recorder, create: false)
+        XCTAssertEqual(try runCommand(.refresh(authorized: true)), blocked)
+        let result = try runCommand(answer)
+        XCTAssertEqual(result.stats[.firstRight], 1)
+        XCTAssertEqual(result.phase, .idle)
+        XCTAssertEqual(recorder.registrations.count, 1)
+    }
+
+    func testFailedParentPassCannotBeGrantedByChildRetry() throws {
+        let pending = try trigger()
+        recorder.failing = true
+        let failed = try runCommand(.parentPass)
+        XCTAssertEqual(failed.phase, .suspended)
+        XCTAssertEqual(failed.stats[.parentPass], 0)
+        recorder.failing = false
+        let retry = try runCommand(.retry)
+        XCTAssertEqual(retry.quiz, pending.quiz)
+        XCTAssertEqual(recorder.shielded, apps)
+        let allowed = try runCommand(.parentPass)
+        XCTAssertEqual(allowed.phase, .idle)
+        XCTAssertEqual(allowed.stats[.parentPass], 1)
+        XCTAssertEqual(allowed.stats.firstAttempts, 0)
+    }
+
+    func testTwoCompleteRoundsAcrossAppAndExtensionConnections() throws {
+        let callback = try Store(directory: folder, monitor: recorder, create: false)
+        var bank = Bank()
+        bank.grade = 5
+        bank.subjects = [.math]
+        bank.recall = 50
+        bank.choiceLimit = 50
+        bank.count = 2
+        try runCommand(.updateBank(bank))
+        var state = try runCommand(.configure(apps, 5))
+        for round in 1...2 {
+            let id = try XCTUnwrap(state.activity)
+            let pending = try callback.perform(.threshold(id), now: now)
+            XCTAssertEqual(try callback.perform(.threshold(id), now: now), pending)
+            XCTAssertEqual(try runCommand(.refresh(authorized: true)), pending)
+            let recall = try XCTUnwrap(pending.quiz?.question)
+            XCTAssertTrue(recall.options.isEmpty)
+            let second = try runCommand(.answer(recall.id, recall.prompt.answer))
+            XCTAssertThrowsError(try runCommand(.answer(recall.id, recall.prompt.answer)))
+            let choice = try XCTUnwrap(second.quiz?.question)
+            XCTAssertEqual(choice.options.count, 4)
+            let wrong = try XCTUnwrap(choice.options.first { !choice.prompt.accepts($0) })
+            try runCommand(.answer(choice.id, wrong))
+            db = try Store(directory: folder, monitor: recorder, create: false)
+            let variant = try XCTUnwrap(runCommand(.nextVariant).quiz?.question)
+            for option in choice.options { XCTAssertThrowsError(try runCommand(.answer(choice.id, option))) }
+            XCTAssertEqual(recorder.shielded, apps)
+            XCTAssertTrue(variant.options.isEmpty)
+            state = try runCommand(.answer(variant.id, variant.prompt.answer))
+            XCTAssertNotEqual(state.activity, id)
+            XCTAssertEqual(try callback.perform(.threshold(id), now: now), state)
+            XCTAssertEqual(state.phase, .idle)
+            XCTAssertEqual(state.stats.firstAttempts, round * 2)
+            for record in [Record.threshold, .choice, .hint, .firstRight, .firstWrong, .afterHint, .variant] {
+                XCTAssertEqual(state.stats[record], round, record.rawValue)
+            }
+            XCTAssertTrue(recorder.shielded.isEmpty)
+        }
     }
 
     func testWrongHintVariantPersistsAcrossReopenAndStaleAnswersFail() throws {
@@ -200,6 +299,62 @@ final class ControlTests: XCTestCase {
         XCTAssertNotEqual(resumed.activity, once.activity)
         XCTAssertEqual(resumed.phase, .idle)
         XCTAssertEqual(try runCommand(.boundary(XCTUnwrap(once.activity))), resumed)
+    }
+
+    func testRepairedExemptionDoesNotExtendDeadlineOrCountTwice() throws {
+        let pending = try trigger()
+        now.addTimeInterval(0.75)
+        let once = try runCommand(.exempt(15))
+        let deadline = try XCTUnwrap(once.exemptionEnd)
+        XCTAssertGreaterThanOrEqual(deadline.timeIntervalSince(now), 900)
+        XCTAssertLessThan(deadline.timeIntervalSince(now), 901)
+        now.addTimeInterval(880)
+        recorder.registrations.removeAll()
+        db = try Store(directory: folder, monitor: recorder, create: false)
+        let restored = try runCommand(.refresh(authorized: true))
+        let restoredID = try XCTUnwrap(restored.activity)
+        XCTAssertNotEqual(restoredID, once.activity)
+        XCTAssertEqual(recorder.registrations[restoredID]?.exemptionEnd, deadline)
+        XCTAssertEqual(restored.stats[.exemption], 1)
+        XCTAssertEqual(try runCommand(.boundary(XCTUnwrap(once.activity))), restored)
+        XCTAssertEqual(try runCommand(.threshold(XCTUnwrap(pending.activity))), restored)
+        now = deadline
+        let expired = try runCommand(.boundary(restoredID))
+        XCTAssertEqual(expired.stats[.expired], 1)
+        XCTAssertEqual(expired.quiz, pending.quiz)
+        XCTAssertEqual(recorder.shielded, apps)
+        XCTAssertEqual(try runCommand(.boundary(restoredID)), expired)
+    }
+
+    func testCustomBankValidationAndReportAfterUnhintedRetry() throws {
+        var bank = Bank()
+        bank.builtIn = false
+        bank.hints = false
+        bank.subjects = [.english]
+        bank.custom = [Card(grade: 1, subject: .english, hint: "拼写", prompts: [
+            Prompt(text: "蓝色", answer: "blue"), Prompt(text: "红色", answer: "red")
+        ])]
+        try runCommand(.updateBank(bank))
+        var invalid = bank
+        invalid.custom[0].prompts[1].answer = "red| "
+        XCTAssertThrowsError(try runCommand(.updateBank(invalid)))
+        invalid.custom[0].prompts[1] = bank.custom[0].prompts[0]
+        XCTAssertThrowsError(try runCommand(.updateBank(invalid)))
+        let pending = try trigger()
+        let first = try XCTUnwrap(pending.quiz?.question)
+        XCTAssertThrowsError(try runCommand(.answer(first.id, "  ")))
+        try runCommand(.answer(first.id, "错误"))
+        db = try Store(directory: folder, monitor: recorder, create: false)
+        let variant = try XCTUnwrap(runCommand(.nextVariant).quiz?.question)
+        let input = variant.prompt.text == "红色" ? " ＲＥＤ " : " ＢＬＵＥ "
+        let result = try runCommand(.answer(variant.id, input))
+        XCTAssertEqual(result.bank, bank)
+        XCTAssertEqual(result.stats.firstAttempts, 1)
+        XCTAssertEqual(result.stats[.firstWrong], 1)
+        XCTAssertEqual(result.stats[.afterRetry], 1)
+        XCTAssertEqual(result.stats[.hint], 0)
+        XCTAssertEqual(result.stats[.afterHint], 0)
+        XCTAssertEqual(result.phase, .idle)
     }
 
     func testLostPermissionAndInterruptedCommit() throws {

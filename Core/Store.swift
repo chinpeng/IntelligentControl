@@ -68,8 +68,8 @@ final class Store {
         // Never lift a shield before the next schedule and durable state exist.
         if !state.blockedApps.isEmpty { monitor.shield(state.blockedApps) }
         if previous != state || !records.isEmpty {
-            try execute("BEGIN IMMEDIATE")
             do {
+                try execute("BEGIN IMMEDIATE")
                 try save(state, initial: false)
                 for record in records {
                     // Both interpolations are internal (timestamp and enum), never user input.
@@ -77,7 +77,15 @@ final class Store {
                 }
                 try execute("COMMIT")
             } catch {
-                try? execute("ROLLBACK")
+                if sqlite3_get_autocommit(db) == 0 { try? execute("ROLLBACK") }
+                // DeviceActivity registration is not part of SQLite's transaction.
+                // Drop the provisional schedule, never the last committed one.
+                if state.activity != nil && previous.activity != state.activity {
+                    monitor.retire(except: previous.activity)
+                }
+                if !previous.blockedApps.isEmpty && previous.blockedApps != state.blockedApps {
+                    monitor.shield(previous.blockedApps)
+                }
                 throw error
             }
         }

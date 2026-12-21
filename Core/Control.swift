@@ -92,6 +92,12 @@ struct ControlState: Codable, Equatable {
             }
             guard authorized else { throw ControlError("请先授权屏幕使用时间。") }
             rearm = apps != selected || threshold != minutes || failure != nil
+            if rearm && exemptionEnd == nil {
+                // An old usage event cannot describe a changed scope, even if
+                // registration of its replacement fails. Keep a live expiry timer.
+                activity = nil
+                registeredAt = nil
+            }
             apps = selected
             minutes = threshold
             if apps.isEmpty {
