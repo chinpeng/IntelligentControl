@@ -3,8 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-plutil -lint Config/*.plist Config/*.entitlements IntelligentControl.xcodeproj/project.pbxproj
-xmllint --noout IntelligentControl.xcodeproj/xcshareddata/xcschemes/IntelligentControl.xcscheme
+plutil -lint Config/*.plist Config/*.entitlements IntelligentControl.xcodeproj/project.pbxproj \
+    SimulatorTests/Flows.xcodeproj/project.pbxproj
+xmllint --noout IntelligentControl.xcodeproj/xcshareddata/xcschemes/IntelligentControl.xcscheme \
+    SimulatorTests/Flows.xcodeproj/xcshareddata/xcschemes/FlowHost.xcscheme
 swift test --cache-path .build/cache --config-path .build/config --security-path .build/security
 
 link() {

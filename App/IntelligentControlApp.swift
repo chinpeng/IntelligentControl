@@ -1,13 +1,12 @@
-import FamilyControls
 import SwiftUI
 
 private actor LocalControl {
     private var database: Store?
 
     func run(_ command: Command, create: Bool = false, checkpoint: Bool = false) throws -> ControlState {
-        if database == nil { database = try SystemMonitor.database(create: create) }
+        if database == nil { database = try AppRuntime.database(create: create) }
         guard let database else { throw ControlError("未能打开本机数据。") }
-        let state = try database.perform(command)
+        let state = try database.perform(command, now: AppRuntime.now)
         if checkpoint { try database.checkpoint() }
         return state
     }
@@ -25,11 +24,7 @@ final class AppModel: ObservableObject {
     private let local = LocalControl()
     private var nextCheckpoint = ContinuousClock.now.advanced(by: .seconds(60))
 
-    var authorized: Bool {
-        let status = AuthorizationCenter.shared.authorizationStatus
-        if #available(iOS 26.4, *), status == .approvedWithDataAccess { return true }
-        return status == .approved
-    }
+    var authorized: Bool { AppRuntime.authorized }
 
     func refresh() async {
         do {
@@ -110,37 +105,34 @@ final class AppModel: ObservableObject {
     }
 }
 
-@main
-struct IntelligentControlApp: App {
+struct ControlRoot: View {
     @Environment(\.scenePhase) private var phase
-    @StateObject private var model = AppModel()
+    @ObservedObject var model: AppModel
 
-    var body: some Scene {
-        WindowGroup {
-            Home()
-                .sheet(isPresented: $model.showParent, onDismiss: model.lock) {
-                    if model.parentActive, let state = model.state {
-                        ParentPanel(state: state)
-                    } else {
-                        Login()
-                    }
+    var body: some View {
+        Home()
+            .sheet(isPresented: $model.showParent, onDismiss: model.lock) {
+                if model.parentActive, model.state != nil {
+                    ParentPanel()
+                } else {
+                    Login()
                 }
-                .environmentObject(model)
-                .tint(.indigo)
-                .task(id: phase) {
-                    guard phase == .active else { return }
-                    while !Task.isCancelled {
-                        await model.refresh()
-                        try? await Task.sleep(for: .seconds(4))
-                    }
+            }
+            .environmentObject(model)
+            .tint(.indigo)
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    await model.refresh()
+                    try? await Task.sleep(for: .seconds(4))
                 }
-                .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                    model.checkSession()
-                }
-                .onChange(of: phase) { _, value in
-                    if value == .background { model.lock() }
-                }
-        }
+            }
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                model.checkSession()
+            }
+            .onChange(of: phase) { _, value in
+                if value == .background { model.lock() }
+            }
     }
 }
 
@@ -227,7 +219,12 @@ struct Home: View {
         model.issue = nil
         Task {
             do { try await model.send(command) }
-            catch { model.issue = error.localizedDescription }
+            catch {
+                // Registration failures already have a persistent retry panel.
+                if error.localizedDescription != model.state?.failure {
+                    model.issue = error.localizedDescription
+                }
+            }
         }
     }
 }

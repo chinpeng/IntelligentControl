@@ -2,6 +2,8 @@ import DeviceActivity
 import Foundation
 import ManagedSettings
 
+typealias AppToken = ApplicationToken
+
 struct SystemMonitor: Monitoring {
     private let center = DeviceActivityCenter()
     private let settings = ManagedSettingsStore(named: .init("quiz"))

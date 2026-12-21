@@ -51,3 +51,17 @@ xcodebuild -project IntelligentControl.xcodeproj -scheme IntelligentControl \
 ```
 
 若 `xcodebuild -list` 就出现 `IDESimulatorFoundation` / `DVTDownloads` 缺少符号，说明 Xcode 组件未能加载，尚未进入项目编译。请由 Mac 管理者确认 Xcode 与开发者组件版本匹配、完成 Xcode 首次启动，再重试上述命令和签名安装。`verify.sh` 不能替代这一步。
+
+### 在 iPad 模拟器复跑交互测试
+
+用 `xcrun simctl list devices available` 找到专用 iPad 模拟器，将下方 `<UDID>` 换成其标识符，从项目根目录执行：
+
+```sh
+xcodebuild -project SimulatorTests/Flows.xcodeproj -scheme FlowHost \
+  -destination 'platform=iOS Simulator,id=<UDID>' \
+  -derivedDataPath "$PWD/.build/Flows" -parallel-testing-enabled NO test
+```
+
+仅安装独立的测试宿主与测试运行器。保留 Xcode 模拟器默认本地签名，以便读写测试宿主自己的钥匙串，无需填写开发团队或正式 Bundle ID。每个用例用独立的 SQLite 目录，在重启之间保留题目和模拟监控记录。测试结果位于 `.build/Flows/Logs/Test/`。
+
+测试点击实际答题、家长和学习报表界面，覆盖连续两轮、错答换题与重启、注册失败重试、一次性豁免到期恢复、家长跳过及统计。阈值回调、时钟和屏蔽均由测试宿主模拟，**不使用真实 Screen Time**；生产工程不包含测试入口。这些结果不能替代上述真机验收。

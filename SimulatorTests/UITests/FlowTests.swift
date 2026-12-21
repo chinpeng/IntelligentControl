@@ -1,0 +1,177 @@
+import XCTest
+
+@MainActor
+final class FlowTests: XCTestCase {
+    private let app = XCUIApplication()
+    private let run = UUID().uuidString
+
+    private func launch(_ event: String = "resume", seconds: Int = 0, fail: Bool = false) {
+        continueAfterFailure = false
+        app.terminate()
+        app.launchEnvironment = [
+            "FLOW_RUN": run, "FLOW_EVENT": event, "FLOW_TIME": String(seconds),
+            "FLOW_FAIL": fail ? "1" : "0"
+        ]
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+    }
+
+    private func text(_ value: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.staticTexts[value].firstMatch.waitForExistence(timeout: 5),
+                      "Missing \(value)", file: file, line: line)
+    }
+
+    private func tap(_ value: String) {
+        let button = app.buttons[value].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing button \(value)")
+        XCTAssertTrue(button.isEnabled, "Disabled button \(value)")
+        button.tap()
+    }
+
+    private func check(_ phase: String, blocked: Bool, releases: Int, registered: Bool = true) {
+        let message = "模拟 \(phase) · 屏蔽 \(blocked ? "AB" : "无") · 解除 \(releases) · 登记 \(registered ? "有效" : "无")"
+        text(message)
+        print(message)
+        if blocked { XCTAssertFalse(app.staticTexts["本轮可以使用"].exists) }
+    }
+
+    private func question() throws -> (prompt: String, answer: String) {
+        let element = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '÷'")).firstMatch
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        let prompt = element.label
+        let operands = prompt.split(separator: " ").compactMap { Int($0) }
+        XCTAssertEqual(operands.count, 2)
+        let divisor = try XCTUnwrap(operands.last)
+        XCTAssertGreaterThan(divisor, 0)
+        return (prompt, String(try XCTUnwrap(operands.first) / divisor))
+    }
+
+    private func solveRecall() throws {
+        let item = try question()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(item.answer)
+        XCTAssertTrue(app.buttons["提交答案"].isHittable)
+        tap("提交答案")
+    }
+
+    private func parent() {
+        tap("家长入口")
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("246810")
+        tap("进入家长页")
+        XCTAssertTrue(app.navigationBars["家长设置"].waitForExistence(timeout: 5))
+    }
+
+    private func report(thresholds: Int, failures: Int) {
+        parent()
+        app.swipeUp()
+        print("管控核对", app.staticTexts.allElementsBoundByIndex.map(\.label))
+        text("管控状态、idle_allowed")
+        text("累计阈值回调、\(thresholds) 次")
+        text("注册失败、\(failures) 次")
+        let reports = app.buttons["答题记录与系统时长"]
+        if !reports.exists || !reports.isHittable { app.swipeDown() }
+        tap("答题记录与系统时长")
+        XCTAssertTrue(app.navigationBars["学习与使用"].waitForExistence(timeout: 5))
+        print("学习核对", app.staticTexts.allElementsBoundByIndex.map(\.label))
+    }
+
+    func testTwoRoundsWithInterruptedVariantAndFailedRearm() throws {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        launch("first")
+        check("quiz_required", blocked: true, releases: 0)
+        try solveRecall()
+        text("第 2 / 2 题 · 数学")
+        let choice = try question()
+        let options = app.buttons.allElementsBoundByIndex.map(\.label).filter { Int($0) != nil }
+        XCTAssertEqual(Set(options).count, 4)
+        tap(try XCTUnwrap(options.first { $0 != choice.answer }))
+        text("用乘法口诀反过来验证除法。")
+
+        launch(fail: true)
+        check("quiz_required", blocked: true, releases: 0)
+        text("用乘法口诀反过来验证除法。")
+        XCUIDevice.shared.orientation = .landscapeRight
+        tap("继续做变式题")
+        text("第 2 / 2 题 · 数学")
+        XCTAssertNotEqual(try question().prompt, choice.prompt)
+        try solveRecall()
+        text("已答对，等待重新计时")
+        let error = NSPredicate(format: "label == %@", "未能注册监控，请重试：模拟注册故障")
+        XCTAssertEqual(app.staticTexts.matching(error).count, 1)
+        check("suspended", blocked: true, releases: 0)
+        tap("重试注册")
+        check("suspended", blocked: true, releases: 0)
+
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        text("已答对，等待重新计时")
+        check("suspended", blocked: true, releases: 0)
+        tap("重试注册")
+        text("本轮可以使用")
+        check("idle_allowed", blocked: false, releases: 1)
+
+        launch("threshold")
+        check("quiz_required", blocked: true, releases: 1)
+        text("第 1 / 2 题 · 数学")
+        try solveRecall()
+        text("第 2 / 2 题 · 数学")
+        tap(try question().answer)
+        text("本轮可以使用")
+        check("idle_allowed", blocked: false, releases: 2)
+        report(thresholds: 2, failures: 2)
+        text("首答正确、3 / 4")
+        text("答错、1")
+        text("提示后掌握、1")
+        text("提示 / 变式、1 / 1")
+        app.swipeUp()
+        text("单选作答、2")
+        text("家长跳过 / 豁免、0 / 0")
+    }
+
+    func testExemptionExpiryAndFailedParentPassDoNotDiscardPendingQuiz() throws {
+        XCUIDevice.shared.orientation = .portrait
+        launch("first")
+        check("quiz_required", blocked: true, releases: 0)
+        let pending = try question().prompt
+        parent()
+        tap("开始一次性豁免")
+        text("家长已临时放行")
+        check("unrestricted_once", blocked: false, releases: 1)
+        launch(seconds: 899)
+        text("家长已临时放行")
+        check("unrestricted_once", blocked: false, releases: 1)
+        launch(seconds: 900, fail: true)
+        text("监控暂不可用")
+        check("suspended", blocked: true, releases: 1, registered: false)
+        launch(seconds: 900)
+        tap("重试注册")
+        text(pending)
+        check("quiz_required", blocked: true, releases: 1)
+
+        launch(seconds: 901, fail: true)
+        parent()
+        tap("跳过本轮答题并重新计时")
+        text("未能注册监控，请重试：模拟注册故障")
+        tap("好")
+        tap("锁定并退出")
+        check("suspended", blocked: true, releases: 1)
+        launch(seconds: 902)
+        tap("重试注册")
+        text(pending)
+        check("quiz_required", blocked: true, releases: 1)
+        parent()
+        tap("跳过本轮答题并重新计时")
+        text("本轮可以使用")
+        check("idle_allowed", blocked: false, releases: 2)
+        report(thresholds: 1, failures: 2)
+        text("首答正确、0 / 0")
+        app.swipeUp()
+        text("家长跳过 / 豁免、1 / 1")
+    }
+}

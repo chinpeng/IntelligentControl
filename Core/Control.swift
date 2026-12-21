@@ -1,8 +1,5 @@
 import Foundation
-#if os(iOS)
-import ManagedSettings
-typealias AppToken = ApplicationToken
-#else
+#if !os(iOS)
 // Host-side tests use identifiers, never real Screen Time data.
 typealias AppToken = String
 #endif
