@@ -1,0 +1,252 @@
+import FamilyControls
+import SwiftUI
+
+private actor LocalControl {
+    private var database: Store?
+
+    func run(_ command: Command, create: Bool = false, checkpoint: Bool = false) throws -> ControlState {
+        if database == nil { database = try SystemMonitor.database(create: create) }
+        guard let database else { throw ControlError("未能打开本机数据。") }
+        let state = try database.perform(command)
+        if checkpoint { try database.checkpoint() }
+        return state
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var state: ControlState?
+    @Published private(set) var enrolled: Bool?
+    @Published private(set) var parentActive = false
+    @Published var showParent = false
+    @Published var issue: String?
+    @Published var unavailable: String?
+    private let local = LocalControl()
+    private var sessionEnd: ContinuousClock.Instant?
+    private var nextCheckpoint = ContinuousClock.now.advanced(by: .seconds(60))
+
+    var authorized: Bool {
+        let status = AuthorizationCenter.shared.authorizationStatus
+        if #available(iOS 26.4, *), status == .approvedWithDataAccess { return true }
+        return status == .approved
+    }
+
+    func refresh() async {
+        do {
+            let key = try ParentKey.load()
+            enrolled = key != nil
+            if key?.confirmed == true {
+                let due = ContinuousClock.now >= nextCheckpoint
+                state = try await local.run(.refresh(authorized: authorized), checkpoint: due)
+                if due { nextCheckpoint = .now.advanced(by: .seconds(60)) }
+            }
+            unavailable = nil
+        } catch {
+            unavailable = error.localizedDescription
+        }
+    }
+
+    func unlock(_ input: String) async throws -> String? {
+        guard var key = try ParentKey.load() else { throw ControlError("请先设置 PIN。") }
+        try key.verify(input)
+        if let code = key.recoveryToSave { return code }
+        beginSession()
+        return nil
+    }
+
+    func confirm(_ recovery: String) async throws {
+        guard var key = try ParentKey.load(), key.recoveryToSave == recovery else {
+            throw ControlError("请重新验证 PIN。")
+        }
+        state = try await local.run(.refresh(authorized: authorized), create: true)
+        key.confirmed = true
+        try key.write()
+        enrolled = true
+        beginSession()
+    }
+
+    private func beginSession() {
+        guard showParent else { return }
+        sessionEnd = .now.advanced(by: .seconds(300))
+        parentActive = true
+    }
+
+    func lock() {
+        sessionEnd = nil
+        parentActive = false
+        showParent = false
+    }
+
+    @discardableResult
+    func checkSession() -> Bool {
+        guard parentActive, let sessionEnd else { return false }
+        if ContinuousClock.now >= sessionEnd {
+            lock()
+            return false
+        }
+        return true
+    }
+
+    func send(_ command: Command) async throws {
+        switch command {
+        case .answer, .nextVariant, .retry: break
+        default:
+            guard checkSession() else { throw ControlError("家长会话已过期。") }
+        }
+        guard authorized || isBankChange(command) else {
+            await refresh()
+            throw ControlError("请家长授权屏幕使用时间。")
+        }
+        state = try await local.run(command)
+        if let failure = state?.failure { throw ControlError(failure) }
+    }
+
+    private func isBankChange(_ command: Command) -> Bool {
+        if case .updateBank = command { return true }
+        return false
+    }
+}
+
+@main
+struct IntelligentControlApp: App {
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup {
+            Home()
+                .sheet(isPresented: $model.showParent, onDismiss: model.lock) {
+                    if model.parentActive, let state = model.state {
+                        ParentPanel(state: state)
+                    } else {
+                        Login()
+                    }
+                }
+                .environmentObject(model)
+                .tint(.indigo)
+                .task(id: phase) {
+                    guard phase == .active else { return }
+                    while !Task.isCancelled {
+                        await model.refresh()
+                        try? await Task.sleep(for: .seconds(4))
+                    }
+                }
+                .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                    model.checkSession()
+                }
+                .onChange(of: phase) { _, value in
+                    if value == .background { model.lock() }
+                }
+        }
+    }
+}
+
+struct Home: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                LinearGradient(colors: [.indigo.opacity(0.12), .teal.opacity(0.08)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 24) {
+                        Image(systemName: "book.closed.fill").font(.system(size: 54)).foregroundStyle(.indigo)
+                        content
+                        if let issue = model.issue { Text(issue).foregroundStyle(.red) }
+                    }
+                    .frame(maxWidth: 560)
+                    .padding(32)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
+                    .padding()
+                    .padding(.top, 48)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .navigationTitle("答题时光")
+            .toolbar {
+                Button("家长入口", systemImage: "lock.shield") { model.showParent = true }
+                    .labelStyle(.titleAndIcon)
+                    .disabled(model.enrolled == nil)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let error = model.unavailable {
+            Text("暂时无法读取管控状态").font(.title)
+            Text(error)
+        } else if let state = model.state {
+            if !state.authorized {
+                Text("屏幕使用时间未授权").font(.title)
+                Text("无法保证管控生效，请家长重新授权并核对应用清单。")
+            } else if let failure = state.failure {
+                Text(state.quiz?.completed == true ? "已答对，等待重新计时" : "监控暂不可用").font(.title)
+                Text(failure)
+                Button("重试注册") { submit(.retry) }.buttonStyle(.borderedProminent)
+            } else if let end = state.exemptionEnd {
+                Text("家长已临时放行").font(.title)
+                Text("结束时间：\(end.formatted(date: .abbreviated, time: .shortened))")
+            } else if let quiz = state.quiz {
+                if let feedback = quiz.feedback {
+                    Text("换个问法再试试").font(.title)
+                    Text(feedback).font(.title2)
+                    Button("继续做变式题") { submit(.nextVariant) }.buttonStyle(.borderedProminent)
+                } else if let question = quiz.question {
+                    Text("第 \(quiz.solved + 1) / \(quiz.count) 题 · \(question.card.subject.rawValue)")
+                        .foregroundStyle(.secondary)
+                    Exercise(question: question, submit: submit).id(question.id)
+                } else {
+                    Text("暂时没有合适的题").font(.title)
+                    Text("请家长补充题目、启用其他科目，或临时放行。")
+                }
+            } else if state.apps.isEmpty {
+                Text("还未勾选应用").font(.title)
+                Text("请家长从右上角进入，选择要一起计时的应用。")
+            } else {
+                Text("本轮可以使用").font(.title)
+                Text("家长勾选的 \(state.apps.count) 个应用合计使用 \(state.minutes) 分钟后，请回到这里答题。")
+            }
+        } else if model.enrolled != nil {
+            Text("请家长完成首次设置").font(.title)
+            Text("设好家长 PIN，保存恢复码，再授权并勾选应用。")
+            Button("开始设置") { model.showParent = true }.buttonStyle(.borderedProminent)
+        } else {
+            ProgressView()
+        }
+    }
+
+    private func submit(_ command: Command) {
+        model.issue = nil
+        Task {
+            do { try await model.send(command) }
+            catch { model.issue = error.localizedDescription }
+        }
+    }
+}
+
+private struct Exercise: View {
+    let question: Question
+    let submit: (Command) -> Void
+    @State private var answer = ""
+
+    var body: some View {
+        Text(question.prompt.text).font(.largeTitle.bold())
+        if question.options.isEmpty {
+            TextField("在这里填写", text: $answer)
+                .font(.title2).textFieldStyle(.roundedBorder)
+                .keyboardType(question.card.numeric ? .numberPad : .default)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+            Button("提交答案") { submit(.answer(question.id, answer)) }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(Prompt.normalize(answer).isEmpty)
+        } else {
+            ForEach(question.options, id: \.self) { option in
+                Button { submit(.answer(question.id, option)) } label: {
+                    Text(option).font(.title2).frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+            }
+        }
+    }
+}
