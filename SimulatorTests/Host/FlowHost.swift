@@ -33,7 +33,7 @@ private final class SimulatedMonitor: Monitoring {
     var shielded: Set<String> { snapshot.shielded }
 
     func start(id: String, apps: Set<String>, minutes: Int, exemptionEnd: Date?) throws {
-        precondition(apps == ["A", "B"] && minutes == 5)
+        precondition((apps == ["A", "B"] || apps == ["C"]) && minutes == 5)
         if AppRuntime.failRegistration { throw ControlError("模拟注册故障") }
         snapshot.registrations.insert(id)
     }
@@ -54,7 +54,8 @@ enum AppRuntime {
     private static let env = ProcessInfo.processInfo.environment
     static let run = UUID(uuidString: env["FLOW_RUN"] ?? "")
     static let folder = URL.applicationSupportDirectory.appendingPathComponent(run!.uuidString)
-    static let authorized = true
+    static let authorizationDenied = env["FLOW_AUTH"] == "denied"
+    static let authorized = !authorizationDenied && env["FLOW_AUTH"] != "unknown"
     static let failRegistration = env["FLOW_FAIL"] == "1"
     static let now = Date(timeIntervalSince1970: 1_800_000_000 + (Double(env["FLOW_TIME"] ?? "") ?? 0))
 
@@ -87,9 +88,20 @@ enum AppRuntime {
 }
 
 struct DeviceSettings: View {
+    @EnvironmentObject private var model: AppModel
     let state: ControlState
     let run: (@escaping () async throws -> String) -> Void
-    var body: some View { Text("模拟监控 · 不会屏蔽任何应用") }
+    var body: some View {
+        Text("模拟监控 · 不会屏蔽任何应用")
+        if state.authorized, state.apps.isEmpty {
+            Button("模拟重新勾选 C 并保存") {
+                run {
+                    try await model.send(.configure(["C"], state.minutes))
+                    return "已保存。"
+                }
+            }
+        }
+    }
 }
 
 struct DeviceUsage: View {

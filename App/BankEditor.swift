@@ -27,7 +27,7 @@ struct BankEditor: View {
                 }
                 Toggle("使用内置题库", isOn: $bank.builtIn)
                 if bank.pool.isEmpty {
-                    Text("没有可用题目：屏蔽后需家长补题或放行。").foregroundStyle(.orange)
+                    Text("当前年级没有可用题目。请启用有题的科目或补题，否则屏蔽后需家长临时放行。").foregroundStyle(.orange)
                 }
             }
             Section {
@@ -42,24 +42,33 @@ struct BankEditor: View {
                 Picker("科目", selection: $subject) {
                     ForEach(Subject.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
+                if !bank.subjects.contains(subject) {
+                    Text("尚未启用\(subject.rawValue)，添加后需在「出题范围」开启才会抽到。").foregroundStyle(.orange)
+                }
                 TextField("题干", text: $original.text)
                 TextField("标准答案", text: $original.answer)
                 TextField("同知识点的不同变式题干", text: $variant.text)
                 TextField("变式标准答案", text: $variant.answer)
                 TextField("提示（不要直接写答案）", text: $hint)
-                Text("固定答案以 | 分隔等价写法，例如 1|2/2。请自行核对准确性。")
+                Text("请在题干写明允许的答案形式。用 | 分隔等价写法，例如 1|2/2，标点也需明确列出。请自行核对准确性。")
                     .font(.footnote).foregroundStyle(.secondary)
+                if !draft.readable {
+                    Text("含不可见字符，请重新输入题目、答案或提示。").foregroundStyle(.orange)
+                }
                 Button("添加到下方清单") {
                     bank.custom.append(draft)
                     original = Prompt(text: "", answer: "")
                     variant = original
                     hint = ""
-                }.disabled(!draft.valid || bank.custom.count >= 200)
+                }.disabled(!draft.playable || bank.custom.count >= 200)
             }
             Section("自编题清单 · 左滑删除") {
                 ForEach(bank.custom) { card in
                     VStack(alignment: .leading) {
                         Text("\(card.grade) 年级 · \(card.subject.rawValue)").font(.caption)
+                        if !card.playable {
+                            Text("此题或变式无法可靠判分，已停用。请左滑删除后重新添加。").foregroundStyle(.orange)
+                        }
                         ForEach(card.prompts, id: \.text) { item in Text("\(item.text) → \(item.answer)") }
                     }
                 }.onDelete { bank.custom.remove(atOffsets: $0) }

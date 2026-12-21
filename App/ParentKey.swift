@@ -1,6 +1,7 @@
 import Foundation
 import Security
 
+@MainActor
 extension ParentKey {
     private static func keychainError(_ status: OSStatus) -> ControlError {
         switch status {
@@ -31,18 +32,36 @@ extension ParentKey {
     }
 
     static func enroll(_ pin: String, repeatPin: String, replacing: Bool) throws -> ParentKey {
+        guard !replacing else { throw ControlError("更换 PIN 需要验证恢复码。") }
         let key = try ParentKey(pin: pin, repeatPin: repeatPin)
-        try key.write(insert: !replacing)
+        try key.save(insert: true)
         return key
     }
 
-    mutating func verify(_ input: String, recoveryMode: Bool = false) throws {
-        let accepted = try attempt(input, recoveryMode: recoveryMode)
-        try write()
-        guard accepted else { throw ControlError("PIN 或恢复码不正确。") }
+    static func resetPIN(_ pin: String, repeatPin: String, recoveryCode: String) throws -> ParentKey {
+        guard let key = try load() else { throw ControlError("未设置家长 PIN。") }
+        return try key.resetPIN(pin, repeatPin: repeatPin, recoveryCode: recoveryCode) {
+            try $0.save(insert: false)
+        }
     }
 
-    func write(insert: Bool = false) throws {
+    mutating func verify(_ input: String) throws {
+        let accepted = try attempt(input)
+        try save(insert: false)
+        guard accepted else { throw ControlError("PIN 不正确。") }
+    }
+
+    func write() throws {
+        // Database setup can suspend between reading and confirming the code.
+        // Never restore a superseded credential or overwrite newer failed attempts.
+        guard var current = try Self.load(), isConfirmation(of: current) else {
+            throw ControlError("家长密钥已变更，请重新验证 PIN。")
+        }
+        current.confirmed = true
+        try current.save(insert: false)
+    }
+
+    private func save(insert: Bool) throws {
         var values: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(self)]
         let result: OSStatus
         if insert {

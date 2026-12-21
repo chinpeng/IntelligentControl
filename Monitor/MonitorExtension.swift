@@ -1,4 +1,5 @@
 import DeviceActivity
+import FamilyControls
 import OSLog
 
 final class MonitorExtension: DeviceActivityMonitor {
@@ -20,13 +21,24 @@ final class MonitorExtension: DeviceActivityMonitor {
 
     private func handle(_ command: Command) {
         do {
-            _ = try SystemMonitor.database().perform(command)
+            let database = try SystemMonitor.database()
+            if AuthorizationCenter.shared.authorizationStatus == .denied {
+                _ = try database.perform(.revokeAccess)
+                return
+            }
+            _ = try database.perform(command)
         } catch {
-            // A damaged database must never cause a global shield or an unlock.
-            if case .threshold(let id) = command,
-               let apps = DeviceActivityCenter().events(for: .init(id))[.init(id)]?.applications,
-               (1...50).contains(apps.count) {
-                SystemMonitor().shield(apps)
+            // A stale event must not replace a newer shield if state is unreadable.
+            if case .threshold(let id) = command, id.hasPrefix("round."),
+               AuthorizationCenter.shared.authorizationStatus != .denied {
+                let center = DeviceActivityCenter()
+                let name = DeviceActivityName(id)
+                let monitor = SystemMonitor()
+                if center.activities == [name], monitor.shielded.isEmpty,
+                   let apps = center.events(for: name)[.init(id)]?.applications,
+                   (1...50).contains(apps.count) {
+                    monitor.shield(apps)
+                }
             }
             Logger().error("Screen Time callback failed: \(error.localizedDescription)")
         }

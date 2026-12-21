@@ -30,7 +30,7 @@ final class ControlTests: XCTestCase {
     private let recorder = Recorder()
     private var db: Store!
     private let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent(".build/tests-\(UUID().uuidString)")
+        .deletingLastPathComponent().appendingPathComponent(".build/CoreQA/tests-\(UUID().uuidString)")
     private var now = Date(timeIntervalSince1970: 1_800_000_000)
     private let apps: Set<String> = ["A", "B"]
 
@@ -92,6 +92,62 @@ final class ControlTests: XCTestCase {
         XCTAssertTrue(recorder.shielded.isEmpty)
         XCTAssertEqual(try runCommand(.configure(apps, 7)).quiz, original.quiz)
         XCTAssertEqual(recorder.shielded, apps)
+    }
+
+    func testTemporaryUnknownStatusPreservesRoundButDenialRetiresOldEvents() throws {
+        let initial = try runCommand(.refresh(authorized: true))
+        XCTAssertEqual(initial.minutes, 5)
+        let maximum = Set((1...50).map(String.init))
+        let started = try runCommand(.configure(maximum, 12))
+        let id = try XCTUnwrap(started.activity)
+        XCTAssertEqual(recorder.watched, maximum)
+        XCTAssertEqual(recorder.minutes, 12)
+        let unknown = try runCommand(.refresh(authorized: false))
+        XCTAssertEqual(unknown.phase, .suspended)
+        XCTAssertEqual(unknown.activity, id)
+        XCTAssertEqual(unknown.apps, maximum)
+        XCTAssertEqual(try runCommand(.refresh(authorized: true)), started)
+        let revoked = try runCommand(.revokeAccess)
+        XCTAssertTrue(revoked.apps.isEmpty)
+        XCTAssertNil(revoked.activity)
+        XCTAssertNil(revoked.registeredAt)
+        XCTAssertTrue(recorder.registrations.isEmpty)
+        XCTAssertThrowsError(try runCommand(.configure(maximum, 12)))
+        XCTAssertEqual(try runCommand(.threshold(id)), revoked)
+        db = try Store(directory: folder, monitor: recorder, create: false)
+        let restored = try runCommand(.refresh(authorized: true))
+        XCTAssertEqual(restored.phase, .needsSetup)
+        XCTAssertEqual(restored.minutes, 12)
+        XCTAssertTrue(recorder.registrations.isEmpty)
+        let selected = try runCommand(.configure(["C"], restored.minutes))
+        XCTAssertNotEqual(selected.activity, id)
+        XCTAssertEqual(recorder.watched, ["C"])
+        XCTAssertEqual(try runCommand(.threshold(id)), selected)
+        XCTAssertEqual(try runCommand(.boundary(id)), selected)
+        XCTAssertTrue(recorder.shielded.isEmpty)
+    }
+
+    func testRevocationFreezesPendingHintUntilReselection() throws {
+        let question = try XCTUnwrap(trigger().quiz?.question)
+        let hinted = try runCommand(.answer(question.id, "错误答案"))
+        let variant = try XCTUnwrap(hinted.quiz?.question)
+        XCTAssertNotNil(hinted.quiz?.feedback)
+        try runCommand(.revokeAccess)
+        let setup = try runCommand(.refresh(authorized: true))
+        XCTAssertEqual(setup.quiz, hinted.quiz)
+        for command in [Command.nextVariant, .answer(variant.id, variant.prompt.answer), .parentPass, .retry] {
+            XCTAssertEqual(try runCommand(command), setup)
+        }
+        let resumed = try runCommand(.configure(["C"], 7))
+        XCTAssertEqual(resumed.quiz, hinted.quiz)
+        XCTAssertEqual(resumed.phase, .pending)
+        XCTAssertEqual(recorder.shielded, ["C"])
+        try runCommand(.nextVariant)
+        let allowed = try runCommand(.answer(variant.id, variant.prompt.answer))
+        XCTAssertEqual(allowed.stats[.afterHint], 1)
+        XCTAssertEqual(allowed.stats[.parentPass], 0)
+        XCTAssertEqual(allowed.phase, .idle)
+        XCTAssertTrue(recorder.shielded.isEmpty)
     }
 
     func testFailureRetainsAnswerAndShieldUntilRetry() throws {
@@ -299,6 +355,22 @@ final class ControlTests: XCTestCase {
         XCTAssertNotEqual(resumed.activity, once.activity)
         XCTAssertEqual(resumed.phase, .idle)
         XCTAssertEqual(try runCommand(.boundary(XCTUnwrap(once.activity))), resumed)
+    }
+
+    func testLateThresholdBeforeNewDayBoundaryDoesNotCreateDebt() throws {
+        let yesterday = try runCommand(.configure(apps, 9))
+        let stale = try XCTUnwrap(yesterday.activity)
+        now.addTimeInterval(86_400)
+        let today = try runCommand(.threshold(stale))
+        XCTAssertEqual(today.phase, .idle)
+        XCTAssertEqual(today.stats[.threshold], 0)
+        XCTAssertNotEqual(today.activity, stale)
+        XCTAssertEqual(recorder.minutes, 9)
+        XCTAssertTrue(recorder.shielded.isEmpty)
+        XCTAssertEqual(try runCommand(.boundary(stale)), today)
+        let pending = try runCommand(.threshold(XCTUnwrap(today.activity)))
+        XCTAssertEqual(pending.stats[.threshold], 1)
+        XCTAssertEqual(recorder.shielded, apps)
     }
 
     func testRepairedExemptionDoesNotExtendDeadlineOrCountTwice() throws {

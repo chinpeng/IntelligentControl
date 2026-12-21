@@ -27,9 +27,19 @@ struct Prompt: Codable, Equatable {
         !Self.normalize(text).isEmpty && text.count <= 300 && answer.count <= 200 &&
             keys.allSatisfy { !$0.isEmpty && $0.count <= 80 }
     }
+
+    // Reject invisible characters rather than silently stripping them into a match.
+    static func readable(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy {
+            let properties = $0.properties
+            return properties.isWhitespace || (!properties.isDefaultIgnorableCodePoint &&
+                properties.generalCategory != .control && properties.generalCategory != .format)
+        }
+    }
+
     func accepts(_ input: String) -> Bool {
         let normalized = Self.normalize(input)
-        return valid && !normalized.isEmpty && keys.contains(normalized)
+        return valid && Self.readable(answer) && !normalized.isEmpty && keys.contains(normalized)
     }
 }
 
@@ -45,6 +55,19 @@ struct Card: Identifiable, Codable, Equatable {
         (1...9).contains(grade) && !Prompt.normalize(hint).isEmpty && hint.count <= 150 &&
             prompts.count >= 2 && prompts.allSatisfy(\.valid) &&
             Set(prompts.map { Prompt.normalize($0.text) }).count == prompts.count
+    }
+
+    var readable: Bool {
+        Prompt.readable(hint) && prompts.allSatisfy { Prompt.readable($0.text) && Prompt.readable($0.answer) }
+    }
+
+    // Keep old saved cards readable for the parent to repair. A card can be drawn
+    // only if every variant can also be answered without the choice buttons.
+    var playable: Bool {
+        guard valid && readable else { return false }
+        return !numeric || prompts.allSatisfy { prompt in
+            prompt.keys.contains { $0.allSatisfy { $0.isASCII && $0.isNumber } }
+        }
     }
 }
 
@@ -65,7 +88,7 @@ struct Bank: Codable, Equatable {
 
     var pool: [Card] {
         let all = custom + (builtIn ? Lessons.cards(grade) : [])
-        return all.filter { $0.grade == grade && subjects.contains($0.subject) && $0.valid }
+        return all.filter { $0.grade == grade && subjects.contains($0.subject) && $0.playable }
     }
 }
 
@@ -80,13 +103,14 @@ struct Mix: Codable, Equatable {
         guard !pool.isEmpty else { return nil }
         let cap = min(100 - bank.recall, bank.choiceLimit)
         credit = min(credit + (bank.grade <= 2 ? cap / 2 : cap), 150)
-        let choices = pool.filter(\.numeric)
+        let choices = pool.filter { $0.subject == .math && $0.numeric }
         let choose = !lastChoice && credit >= 100 && !choices.isEmpty
         guard let card = (choose ? choices : pool).randomElement() else { return nil }
         let indices = card.prompts.indices.filter { card.prompts[$0].text != previous }
         let index = indices.randomElement() ?? 0
         var question = Question(card: card, index: index)
-        if choose, let number = Int(question.prompt.answer), (0...100_000).contains(number) {
+        if choose, let number = Int(question.prompt.answer), (0...100_000).contains(number),
+           question.prompt.accepts(String(number)) {
             let base = max(0, number - Int.random(in: 0...3))
             question.options = (base...(base + 3)).map(String.init).shuffled()
             credit -= 100
@@ -103,6 +127,12 @@ struct Question: Codable, Equatable, Identifiable {
     let index: Int
     var options: [String] = []
     var prompt: Prompt { card.prompts[index] }
+
+    var playable: Bool {
+        guard card.playable, card.prompts.indices.contains(index) else { return false }
+        return options.isEmpty || (options.count == 4 && Set(options).count == 4 &&
+            options.filter(prompt.accepts).count == 1)
+    }
 }
 
 struct Challenge: Codable, Equatable {
@@ -126,9 +156,16 @@ struct Challenge: Codable, Equatable {
 
     mutating func submit(id: UUID, input: String, bank: Bank, mix: inout Mix) throws -> [Record] {
         guard !completed, feedback == nil, let current = question, current.id == id,
-              !Prompt.normalize(input).isEmpty, input.count <= 200,
+              input.count <= 200, Prompt.readable(input), !Prompt.normalize(input).isEmpty,
               current.options.isEmpty || current.options.contains(input) else {
             throw ControlError("请按当前题目作答。")
+        }
+        // A pending question may predate the stricter input checks. Redraw
+        // without counting an attempt or advancing the challenge.
+        guard current.playable else {
+            replaceQuestion()
+            prepare(bank: bank, mix: &mix)
+            return []
         }
         var events: [Record] = current.options.isEmpty ? [] : [.choice]
         if current.prompt.accepts(input) {

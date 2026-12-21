@@ -5,12 +5,12 @@ final class FlowTests: XCTestCase {
     private let app = XCUIApplication()
     private let run = UUID().uuidString
 
-    private func launch(_ event: String = "resume", seconds: Int = 0, fail: Bool = false) {
+    private func launch(_ event: String = "resume", seconds: Int = 0, fail: Bool = false, auth: String = "approved") {
         continueAfterFailure = false
         app.terminate()
         app.launchEnvironment = [
             "FLOW_RUN": run, "FLOW_EVENT": event, "FLOW_TIME": String(seconds),
-            "FLOW_FAIL": fail ? "1" : "0"
+            "FLOW_FAIL": fail ? "1" : "0", "FLOW_AUTH": auth
         ]
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
@@ -28,8 +28,8 @@ final class FlowTests: XCTestCase {
         button.tap()
     }
 
-    private func check(_ phase: String, blocked: Bool, releases: Int, registered: Bool = true) {
-        let message = "模拟 \(phase) · 屏蔽 \(blocked ? "AB" : "无") · 解除 \(releases) · 登记 \(registered ? "有效" : "无")"
+    private func check(_ phase: String, blocked: Bool, releases: Int, registered: Bool = true, scope: String = "AB") {
+        let message = "模拟 \(phase) · 屏蔽 \(blocked ? scope : "无") · 解除 \(releases) · 登记 \(registered ? "有效" : "无")"
         text(message)
         print(message)
         if blocked { XCTAssertFalse(app.staticTexts["本轮可以使用"].exists) }
@@ -132,6 +132,45 @@ final class FlowTests: XCTestCase {
         app.swipeUp()
         text("单选作答、2")
         text("家长跳过 / 豁免、0 / 0")
+    }
+
+    func testAuthorizationRecoveryRequiresReselectionAndRestoresProgress() throws {
+        XCUIDevice.shared.orientation = .portrait
+        launch("first")
+        try solveRecall()
+        text("第 2 / 2 题 · 数学")
+        let pending = try question()
+        parent()
+        tap("开始一次性豁免")
+        check("unrestricted_once", blocked: false, releases: 1)
+
+        launch(seconds: 10, auth: "unknown")
+        text("屏幕使用时间未授权")
+        check("suspended", blocked: false, releases: 1)
+        launch(seconds: 20)
+        check("unrestricted_once", blocked: false, releases: 1)
+        launch(seconds: 30, auth: "denied")
+        text("屏幕使用时间未授权")
+        check("suspended", blocked: false, releases: 1, registered: false)
+
+        launch(seconds: 40)
+        text("还未勾选应用")
+        check("needs_setup", blocked: false, releases: 1, registered: false)
+        parent()
+        tap("模拟重新勾选 C 并保存")
+        tap("好")
+        tap("锁定并退出")
+        check("quiz_required", blocked: true, releases: 1, scope: "C")
+        launch(seconds: 901)
+        check("quiz_required", blocked: true, releases: 1, scope: "C")
+        text("第 2 / 2 题 · 数学")
+        text(pending.prompt)
+        tap(pending.answer)
+        check("idle_allowed", blocked: false, releases: 2)
+        report(thresholds: 1, failures: 0)
+        text("首答正确、2 / 2")
+        app.swipeUp()
+        text("家长跳过 / 豁免、0 / 1")
     }
 
     func testExemptionExpiryAndFailedParentPassDoNotDiscardPendingQuiz() throws {

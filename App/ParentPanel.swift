@@ -29,10 +29,10 @@ struct Login: View {
                         Button("保存新 PIN") {
                             perform {
                                 if recoveryMode {
-                                    guard var key = try ParentKey.load() else { throw ControlError("未设置家长 PIN。") }
-                                    try key.verify(recoveryInput, recoveryMode: true)
+                                    code = try ParentKey.resetPIN(pin, repeatPin: repeatPin, recoveryCode: recoveryInput).recoveryToSave
+                                } else {
+                                    code = try ParentKey.enroll(pin, repeatPin: repeatPin, replacing: false).recoveryToSave
                                 }
-                                code = try ParentKey.enroll(pin, repeatPin: repeatPin, replacing: recoveryMode).recoveryToSave
                             }
                         }
                     } else {
@@ -86,9 +86,11 @@ struct ParentPanel: View {
             Form {
                 if let state = model.state {
                     DeviceSettings(state: state, run: run)
+                        // Also discard an unsaved draft if the saved list was empty.
+                        .id(state.authorized)
                     Section {
                         NavigationLink("题库和出题规则") { BankEditor(bank: state.bank) }
-                        NavigationLink("答题记录与系统时长") { Reports(state: state) }
+                        NavigationLink("答题记录与系统时长") { Reports() }
                     }
                     Section {
                         Button("跳过本轮答题并重新计时") {
@@ -98,7 +100,7 @@ struct ParentPanel: View {
                                 return ""
                             }
                         }
-                        .disabled(!state.authorized || state.quiz == nil || state.exemptionEnd != nil)
+                        .disabled(!state.authorized || state.apps.isEmpty || state.quiz?.completed != false || state.exemptionEnd != nil)
                         Stepper("豁免 \(duration) 分钟", value: $duration, in: 15...1439)
                         Button("开始一次性豁免") {
                             run {
@@ -139,10 +141,15 @@ struct ParentPanel: View {
 }
 
 private struct Reports: View {
-    let state: ControlState
+    @EnvironmentObject private var model: AppModel
+
     var body: some View {
+        if let state = model.state { report(state) }
+    }
+
+    private func report(_ state: ControlState) -> some View {
         let stats = state.stats
-        Form {
+        return Form {
             Section("本机累计 · 按题统计") {
                 LabeledContent("首答正确", value: "\(stats[.firstRight]) / \(stats.firstAttempts)")
                 LabeledContent("首答正确率", value: stats.firstAttempts == 0 ? "—" :

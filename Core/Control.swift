@@ -19,6 +19,7 @@ struct ControlError: LocalizedError {
 
 enum Command {
     case refresh(authorized: Bool)
+    case revokeAccess
     case configure(Set<AppToken>, Int)
     case threshold(String), boundary(String)
     case answer(UUID, String), nextVariant, retry
@@ -46,9 +47,9 @@ struct ControlState: Codable, Equatable {
 
     var phase: Phase {
         if !authorized || failure != nil { return .suspended }
+        if apps.isEmpty { return .needsSetup }
         if exemptionEnd != nil { return .exemption }
-        if quiz != nil { return .pending }
-        return apps.isEmpty ? .needsSetup : .idle
+        return quiz == nil ? .idle : .pending
     }
 
     var blockedApps: Set<AppToken> {
@@ -64,8 +65,19 @@ struct ControlState: Codable, Equatable {
         var release = false
         var override = false
         var newEnd: Date?
+        let changedDay = registeredAt.map { !Calendar.current.isDate($0, inSameDayAs: now) } ?? false
 
         switch command {
+        case .revokeAccess:
+            // Only a definite denial invalidates the selection. Keep the debt
+            // and preferences, but never reuse a token or callback from it.
+            authorized = false
+            apps.removeAll()
+            activity = nil
+            registeredAt = nil
+            exemptionEnd = nil
+            failure = nil
+            return []
         case .refresh(let allowed):
             authorized = allowed
             guard allowed else { return [] }
@@ -79,6 +91,9 @@ struct ControlState: Codable, Equatable {
             }
         case .threshold(let id):
             guard activity == id, !apps.isEmpty, exemptionEnd == nil, quiz == nil else { return [] }
+            // A late threshold can arrive before today's intervalDidStart.
+            // Let the common rollover path register today instead of charging yesterday.
+            if changedDay { break }
             quiz = Challenge(count: bank.count)
             records.append(.threshold)
         case .boundary(let id):
@@ -111,21 +126,23 @@ struct ControlState: Codable, Equatable {
                 quiz?.replaceQuestion()
             }
         case .answer(let id, let input):
-            guard authorized, exemptionEnd == nil, var current = quiz else { return [] }
+            guard phase == .pending, var current = quiz else { return [] }
             records = try current.submit(id: id, input: input, bank: bank, mix: &mix)
             quiz = current
             release = current.completed
             rearm = release
         case .nextVariant:
+            guard phase == .pending else { return [] }
             if quiz?.feedback != nil {
                 quiz?.feedback = nil
                 records.append(.variant)
             }
         case .retry:
+            guard authorized, !apps.isEmpty else { return [] }
             release = quiz?.completed == true && exemptionEnd == nil
             rearm = failure != nil || release
         case .parentPass:
-            guard quiz != nil, exemptionEnd == nil, authorized else { return [] }
+            guard authorized, !apps.isEmpty, quiz?.completed == false, exemptionEnd == nil else { return [] }
             override = true
             release = true
             rearm = true
@@ -145,8 +162,7 @@ struct ControlState: Codable, Equatable {
             rearm = true
             records.append(.expired)
         }
-        if let start = registeredAt, !Calendar.current.isDate(start, inSameDayAs: now),
-           exemptionEnd == nil, quiz == nil, failure == nil {
+        if changedDay, exemptionEnd == nil, quiz == nil, failure == nil {
             rearm = true
         }
         if rearm, authorized, !apps.isEmpty {

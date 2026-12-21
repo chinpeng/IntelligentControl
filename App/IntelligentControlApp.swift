@@ -1,14 +1,17 @@
+import OSLog
 import SwiftUI
 
 private actor LocalControl {
     private var database: Store?
 
-    func run(_ command: Command, create: Bool = false, checkpoint: Bool = false) throws -> ControlState {
+    func run(_ command: Command, create: Bool = false) throws -> ControlState {
         if database == nil { database = try AppRuntime.database(create: create) }
         guard let database else { throw ControlError("未能打开本机数据。") }
-        let state = try database.perform(command, now: AppRuntime.now)
-        if checkpoint { try database.checkpoint() }
-        return state
+        return try database.perform(command, now: AppRuntime.now)
+    }
+
+    func checkpoint() throws {
+        try database?.checkpoint()
     }
 }
 
@@ -22,23 +25,30 @@ final class AppModel: ObservableObject {
     @Published var issue: String?
     @Published var unavailable: String?
     private let local = LocalControl()
-    private var nextCheckpoint = ContinuousClock.now.advanced(by: .seconds(60))
 
     var authorized: Bool { AppRuntime.authorized }
 
-    func refresh() async {
+    private var authorizationCommand: Command {
+        AppRuntime.authorizationDenied ? .revokeAccess : .refresh(authorized: authorized)
+    }
+
+    func checkpoint() async {
+        do { try await local.checkpoint() }
+        catch { Logger().error("本机数据检查点未完成：\(error.localizedDescription)") }
+    }
+
+    func refresh(observedDenial: Bool = false) async {
         do {
             let key = try ParentKey.load()
             if enrolled != (key != nil) { enrolled = key != nil }
-            if key?.confirmed == true {
-                let due = ContinuousClock.now >= nextCheckpoint
-                let refreshed = try await local.run(.refresh(authorized: authorized), checkpoint: due)
+            if key?.confirmed != true, session != nil { lock() }
+            if let key, !key.needsInitialStore {
+                let refreshed = try await local.run(observedDenial ? .revokeAccess : authorizationCommand)
                 if state != refreshed { state = refreshed }
-                if due { nextCheckpoint = .now.advanced(by: .seconds(60)) }
             }
             if unavailable != nil { unavailable = nil }
         } catch {
-            unavailable = error.localizedDescription
+            if unavailable != error.localizedDescription { unavailable = error.localizedDescription }
         }
     }
 
@@ -60,7 +70,7 @@ final class AppModel: ObservableObject {
         guard var key = try ParentKey.load(), key.recoveryToSave == recovery else {
             throw ControlError("请重新验证 PIN。")
         }
-        state = try await local.run(.refresh(authorized: authorized), create: true)
+        state = try await local.run(authorizationCommand, create: key.needsInitialStore)
         key.confirmed = true
         try key.write()
         enrolled = true
@@ -91,9 +101,10 @@ final class AppModel: ObservableObject {
         if command.requiresParentSession && !checkSession() {
             throw ControlError("家长会话已过期。")
         }
-        guard authorized || isBankChange(command) else {
+        if !authorized {
             await refresh()
-            throw ControlError("请家长授权屏幕使用时间。")
+            guard isBankChange(command) else { throw ControlError("请家长授权屏幕使用时间。") }
+            guard checkSession() else { throw ControlError("家长会话已过期。") }
         }
         state = try await local.run(command)
         if let failure = state?.failure { throw ControlError(failure) }
@@ -125,6 +136,14 @@ struct ControlRoot: View {
                 while !Task.isCancelled {
                     await model.refresh()
                     try? await Task.sleep(for: .seconds(4))
+                }
+            }
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) }
+                    catch { return }
+                    await model.checkpoint()
                 }
             }
             .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
@@ -183,6 +202,10 @@ struct Home: View {
                 Text(state.quiz?.completed == true ? "已答对，等待重新计时" : "监控暂不可用").font(.title)
                 Text(failure)
                 Button("重试注册") { submit(.retry) }.buttonStyle(.borderedProminent)
+            } else if state.apps.isEmpty {
+                Text("还未勾选应用").font(.title)
+                Text("请家长从右上角进入，选择要一起计时的应用。")
+                if state.quiz != nil { Text("原有练习已保留，重新勾选并保存后继续。") }
             } else if let end = state.exemptionEnd {
                 Text("家长已临时放行").font(.title)
                 Text("结束时间：\(end.formatted(date: .abbreviated, time: .shortened))")
@@ -199,9 +222,6 @@ struct Home: View {
                     Text("暂时没有合适的题").font(.title)
                     Text("请家长补充题目、启用其他科目，或临时放行。")
                 }
-            } else if state.apps.isEmpty {
-                Text("还未勾选应用").font(.title)
-                Text("请家长从右上角进入，选择要一起计时的应用。")
             } else {
                 Text("本轮可以使用").font(.title)
                 Text("家长勾选的 \(state.apps.count) 个应用合计使用 \(state.minutes) 分钟后，请回到这里答题。")

@@ -24,7 +24,7 @@ struct DeviceSettings: View {
         Section {
             LabeledContent("屏幕使用时间", value: state.authorized ? "已授权" : "未授权")
             if !state.authorized {
-                Button("个人设备授权") { authorize(.individual) }
+                Button("个人设备授权（家庭共用账号选此项）") { authorize(.individual) }
                 Button("家庭共享 · 儿童授权") { authorize(.child) }
             }
             if #unavailable(iOS 26.5) {
@@ -38,7 +38,7 @@ struct DeviceSettings: View {
             }
             if let failure = state.failure { Text(failure).foregroundStyle(.red) }
         } footer: {
-            Text("5 分钟后自动锁定。请按设备实际账户授权。撤销后重新授权时，请重新勾选并保存。")
+            Text("个人授权可在系统设置中撤销。屏幕使用时间密码与本应用的家长 PIN 不同。重新授权后请重新勾选并保存。家长页 5 分钟后自动锁定。")
         }
         Section {
             Button("勾选应用（已选 \(selection.applicationTokens.count) 个）") { pickApps = true }
@@ -61,6 +61,12 @@ struct DeviceSettings: View {
         } footer: {
             Text("默认 5 分钟。最多 50 个，不要选择「答题时光」本身。清空保存后不监控；更改清单或时间重开一轮，待答题保留。")
         }
+        .onChange(of: state.apps) { _, apps in
+            // The picker can outlive a revocation while this form stays open.
+            pickApps = false
+            selection = FamilyActivitySelection()
+            selection.applicationTokens = apps
+        }
     }
 
     private func authorize(_ member: FamilyControlsMember) {
@@ -77,10 +83,14 @@ struct DeviceUsage: View {
     let state: ControlState
     var body: some View {
         if !state.apps.isEmpty, state.authorized {
-            DeviceActivityReport(.init("selected.today"), filter: DeviceActivityFilter(
-                segment: .daily(during: DateInterval(start: Calendar.current.startOfDay(for: .now), end: .now)),
-                applications: state.apps
-            )).frame(height: 360)
+            TimelineView(.everyMinute) { context in
+                let today = DateInterval(start: Calendar.current.startOfDay(for: context.date), end: context.date)
+                DeviceActivityReport(.init("selected.today"), filter: DeviceActivityFilter(
+                    segment: .daily(during: today), applications: state.apps
+                )).id(state.apps)
+            }.frame(height: 360)
+            Text("今日分应用时长仅由系统显示，不写入答题记录，也不代表本轮剩余时间。")
+                .font(.footnote).foregroundStyle(.secondary)
         } else {
             Text("请先授权并勾选应用。")
         }
