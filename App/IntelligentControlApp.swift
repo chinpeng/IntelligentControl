@@ -17,12 +17,12 @@ private actor LocalControl {
 final class AppModel: ObservableObject {
     @Published private(set) var state: ControlState?
     @Published private(set) var enrolled: Bool?
-    @Published private(set) var parentActive = false
+    @Published private var session: ParentSession?
+    var parentActive: Bool { session?.isActive() == true }
     @Published var showParent = false
     @Published var issue: String?
     @Published var unavailable: String?
     private let local = LocalControl()
-    private var sessionEnd: ContinuousClock.Instant?
     private var nextCheckpoint = ContinuousClock.now.advanced(by: .seconds(60))
 
     var authorized: Bool {
@@ -68,20 +68,18 @@ final class AppModel: ObservableObject {
 
     private func beginSession() {
         guard showParent else { return }
-        sessionEnd = .now.advanced(by: .seconds(300))
-        parentActive = true
+        session = ParentSession()
     }
 
     func lock() {
-        sessionEnd = nil
-        parentActive = false
+        session = nil
         showParent = false
     }
 
     @discardableResult
     func checkSession() -> Bool {
-        guard parentActive, let sessionEnd else { return false }
-        if ContinuousClock.now >= sessionEnd {
+        guard let session else { return false }
+        if !session.isActive() {
             lock()
             return false
         }
@@ -89,10 +87,8 @@ final class AppModel: ObservableObject {
     }
 
     func send(_ command: Command) async throws {
-        switch command {
-        case .answer, .nextVariant, .retry: break
-        default:
-            guard checkSession() else { throw ControlError("家长会话已过期。") }
+        if command.requiresParentSession && !checkSession() {
+            throw ControlError("家长会话已过期。")
         }
         guard authorized || isBankChange(command) else {
             await refresh()
