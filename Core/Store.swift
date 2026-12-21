@@ -3,7 +3,8 @@ import SQLite3
 
 enum Record: String, Codable {
     case threshold, registered, registrationFailed, expired, exemption, parentPass
-    case firstRight, firstWrong, wrongAgain, afterHint, afterRetry, choice, hint, variant
+    case firstRight, firstWrong, wrongAgain, afterHint, afterRetry, hint, variant
+    case legacyChoice = "choice" // Preserve historical counters; never emitted by new submissions.
 }
 
 struct Stats: Codable, Equatable {

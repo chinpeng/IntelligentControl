@@ -60,6 +60,8 @@ struct ControlState: Codable, Equatable {
     // Called under the shared store lock. An accepted answer is persisted even if
     // registration fails; retrying cannot increment the child's score twice.
     mutating func apply(_ command: Command, now: Date, monitor: Monitoring) throws -> [Record] {
+        // Run before any early return, including a temporary loss of authorization.
+        try quiz?.reissueLegacyQuestion(mix: &mix)
         var records: [Record] = []
         var rearm = false
         var release = false

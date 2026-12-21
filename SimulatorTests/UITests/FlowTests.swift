@@ -46,14 +46,18 @@ final class FlowTests: XCTestCase {
         return (prompt, String(try XCTUnwrap(operands.first) / divisor))
     }
 
-    private func solveRecall() throws {
+    private func typeAnswer(_ answer: String? = nil) throws {
         let item = try question()
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["提交答案"].isEnabled)
+        XCTAssertFalse(app.buttons[item.answer].exists)
         field.tap()
-        field.typeText(item.answer)
-        XCTAssertTrue(app.buttons["提交答案"].isHittable)
-        tap("提交答案")
+        field.typeText(answer ?? item.answer)
+        XCTAssertEqual(field.value as? String, answer ?? item.answer)
+        let submit = app.buttons["提交答案"]
+        XCTAssertTrue(submit.isEnabled && submit.isHittable)
+        submit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     private func parent(scrollToActions: Bool = false) {
@@ -62,6 +66,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("246810")
+        if app.buttons["隐藏键盘"].exists { tap("隐藏键盘") }
         tap("进入家长页")
         XCTAssertTrue(app.navigationBars["家长设置"].waitForExistence(timeout: 5))
         if scrollToActions { app.swipeUp() }
@@ -86,12 +91,10 @@ final class FlowTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         launch("first")
         check("quiz_required", blocked: true, releases: 0)
-        try solveRecall()
+        try typeAnswer()
         text("第 2 / 2 题 · 数学")
-        let choice = try question()
-        let options = app.buttons.allElementsBoundByIndex.map(\.label).filter { Int($0) != nil }
-        XCTAssertEqual(Set(options).count, 4)
-        tap(try XCTUnwrap(options.first { $0 != choice.answer }))
+        let original = try question()
+        try typeAnswer("0")
         text("用乘法口诀反过来验证除法。")
 
         launch(fail: true)
@@ -100,8 +103,8 @@ final class FlowTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeRight
         tap("继续做变式题")
         text("第 2 / 2 题 · 数学")
-        XCTAssertNotEqual(try question().prompt, choice.prompt)
-        try solveRecall()
+        XCTAssertNotEqual(try question().prompt, original.prompt)
+        try typeAnswer()
         text("已答对，等待重新计时")
         let error = NSPredicate(format: "label == %@", "未能注册监控，请重试：模拟注册故障")
         XCTAssertEqual(app.staticTexts.matching(error).count, 1)
@@ -120,9 +123,9 @@ final class FlowTests: XCTestCase {
         launch("threshold")
         check("quiz_required", blocked: true, releases: 1)
         text("第 1 / 2 题 · 数学")
-        try solveRecall()
+        try typeAnswer()
         text("第 2 / 2 题 · 数学")
-        tap(try question().answer)
+        try typeAnswer()
         text("本轮可以使用")
         check("idle_allowed", blocked: false, releases: 2)
         report(thresholds: 2, failures: 2)
@@ -131,7 +134,7 @@ final class FlowTests: XCTestCase {
         text("提示后掌握、1")
         text("提示 / 变式、1 / 1")
         app.swipeUp()
-        text("单选作答、2")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '单选'")).firstMatch.exists)
         text("家长跳过 / 豁免、0 / 0")
     }
 
@@ -191,7 +194,7 @@ final class FlowTests: XCTestCase {
     func testAuthorizationRecoveryRequiresReselectionAndRestoresProgress() throws {
         XCUIDevice.shared.orientation = .portrait
         launch("first")
-        try solveRecall()
+        try typeAnswer()
         text("第 2 / 2 题 · 数学")
         let pending = try question()
         parent(scrollToActions: true)
@@ -222,7 +225,7 @@ final class FlowTests: XCTestCase {
         check("quiz_required", blocked: true, releases: 1, scope: "C")
         text("第 2 / 2 题 · 数学")
         text(pending.prompt)
-        tap(pending.answer)
+        try typeAnswer()
         check("idle_allowed", blocked: false, releases: 2)
         report(thresholds: 1, failures: 0)
         text("首答正确、2 / 2")

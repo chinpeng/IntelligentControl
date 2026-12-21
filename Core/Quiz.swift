@@ -61,8 +61,8 @@ struct Card: Identifiable, Codable, Equatable {
         Prompt.readable(hint) && prompts.allSatisfy { Prompt.readable($0.text) && Prompt.readable($0.answer) }
     }
 
-    // Keep old saved cards readable for the parent to repair. A card can be drawn
-    // only if every variant can also be answered without the choice buttons.
+    // Keep older cards readable for repair, but require every variant to be
+    // answerable on the keyboard we present.
     var playable: Bool {
         guard valid && readable else { return false }
         return !numeric || prompts.allSatisfy { prompt in
@@ -76,16 +76,14 @@ struct Bank: Codable, Equatable {
 
     var grade = 1
     var subjects: Set<Subject> = [.math, .chinese]
-    var recall = 80
-    var choiceLimit = 20
     var count = 1
     var hints = true
     var builtIn = true
     var custom: [Card] = []
 
     var isValid: Bool {
-        (1...9).contains(grade) && (1...10).contains(count) && (50...100).contains(recall) &&
-            (0...50).contains(choiceLimit) && custom.count <= Self.customLimit && custom.allSatisfy(\.valid)
+        (1...9).contains(grade) && (1...10).contains(count) &&
+            custom.count <= Self.customLimit && custom.allSatisfy(\.valid)
     }
 
     var pool: [Card] {
@@ -103,7 +101,7 @@ struct QuizImport: Identifiable {
         let lines = [
             columns.joined(separator: ","),
             "1,语文,一（ ）红花,朵,一（ ）小鸟,只,想想合适的量词。",
-            "1,数学,10 减 3 等于几？（填数字或汉字）,7|七,10 减 4 等于几？（填数字或汉字）,6|六,从十开始往回数。",
+            "1,数学,口算：10 减 3 等于几？（填数字或汉字）,7|七,口算：10 减 4 等于几？（填数字或汉字）,6|六,从十开始往回数。",
             #"3,英语,"请填空：""Hello, ____!""（世界）",world,"请填空：""Hello, ____!""（朋友）",friend,用英文填写一个单词。"#
         ]
         return Data(("\u{FEFF}" + lines.joined(separator: "\r\n") + "\r\n").utf8)
@@ -269,45 +267,47 @@ struct QuizImport: Identifiable {
 }
 
 struct Mix: Codable, Equatable {
-    var credit = 0
-    var lastChoice = false
     var previous: String?
 
     mutating func draw(_ bank: Bank) -> Question? {
-        guard bank.isValid else { return nil }
-        let pool = bank.pool
-        guard !pool.isEmpty else { return nil }
-        let cap = min(100 - bank.recall, bank.choiceLimit)
-        credit = min(credit + (bank.grade <= 2 ? cap / 2 : cap), 150)
-        let choices = pool.filter { $0.subject == .math && $0.numeric }
-        let choose = !lastChoice && credit >= 100 && !choices.isEmpty
-        guard let card = (choose ? choices : pool).randomElement() else { return nil }
+        guard bank.isValid, let card = bank.pool.randomElement() else { return nil }
         let indices = card.prompts.indices.filter { card.prompts[$0].text != previous }
         let index = indices.randomElement() ?? 0
-        var question = Question(card: card, index: index)
-        if choose, let number = Int(question.prompt.answer), (0...100_000).contains(number),
-           question.prompt.accepts(String(number)) {
-            let base = max(0, number - Int.random(in: 0...3))
-            question.options = (base...(base + 3)).map(String.init).shuffled()
-            credit -= 100
-        }
+        let question = Question(card: card, index: index)
         previous = question.prompt.text
-        lastChoice = !question.options.isEmpty
         return question
     }
 }
 
 struct Question: Codable, Equatable, Identifiable {
-    var id = UUID()
+    let id: UUID
     let card: Card
     let index: Int
-    var options: [String] = []
     var prompt: Prompt { card.prompts[index] }
 
+    // Detect legacy options without keeping them in memory or writing them back.
+    private enum CodingKeys: CodingKey { case id, card, index }
+    private enum LegacyKeys: CodingKey { case options }
+    fileprivate let needsReissue: Bool
+
+    init(card: Card, index: Int) {
+        id = UUID()
+        self.card = card
+        self.index = index
+        needsReissue = false
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        card = try fields.decode(Card.self, forKey: .card)
+        index = try fields.decode(Int.self, forKey: .index)
+        let old = try decoder.container(keyedBy: LegacyKeys.self)
+        needsReissue = try old.decodeIfPresent([String].self, forKey: .options)?.isEmpty == false
+    }
+
     var playable: Bool {
-        guard card.playable, card.prompts.indices.contains(index) else { return false }
-        return options.isEmpty || (options.count == 4 && Set(options).count == 4 &&
-            options.filter(prompt.accepts).count == 1)
+        !needsReissue && card.playable && card.prompts.indices.contains(index)
     }
 }
 
@@ -324,6 +324,22 @@ struct Challenge: Codable, Equatable {
         question = mix.draw(bank)
     }
 
+    // Preserve progress and feedback. Invalidate taps queued against the old ID
+    // and ask another prompt from the same card, without recording an attempt.
+    mutating func reissueLegacyQuestion(mix: inout Mix) throws {
+        guard let current = question, current.needsReissue else { return }
+        guard !completed, current.card.valid, current.card.prompts.indices.contains(current.index) else {
+            throw ControlError("原有练习进度无效，未解除屏蔽。")
+        }
+        advanceVariant(from: current, mix: &mix)
+    }
+
+    private mutating func advanceVariant(from current: Question, mix: inout Mix) {
+        let next = (current.index + 1) % current.card.prompts.count
+        question = Question(card: current.card, index: next)
+        mix.previous = question?.prompt.text
+    }
+
     mutating func replaceQuestion() {
         question = nil
         feedback = nil
@@ -331,9 +347,8 @@ struct Challenge: Codable, Equatable {
     }
 
     mutating func submit(id: UUID, input: String, bank: Bank, mix: inout Mix) throws -> [Record] {
-        guard !completed, feedback == nil, let current = question, current.id == id,
-              input.count <= 200, Prompt.readable(input), !Prompt.normalize(input).isEmpty,
-              current.options.isEmpty || current.options.contains(input) else {
+        guard !completed, feedback == nil, let current = question, !current.needsReissue, current.id == id,
+              input.count <= 200, Prompt.readable(input), !Prompt.normalize(input).isEmpty else {
             throw ControlError("请按当前题目作答。")
         }
         // A pending question may predate the stricter input checks. Redraw
@@ -343,7 +358,7 @@ struct Challenge: Codable, Equatable {
             prepare(bank: bank, mix: &mix)
             return []
         }
-        var events: [Record] = current.options.isEmpty ? [] : [.choice]
+        var events: [Record] = []
         if current.prompt.accepts(input) {
             events.append(mistakes == 0 ? .firstRight : (hinted ? .afterHint : .afterRetry))
             solved += 1
@@ -360,10 +375,7 @@ struct Challenge: Codable, Equatable {
             } else {
                 feedback = "再仔细想想，下一题考查同一个知识点。"
             }
-            let next = (current.index + 1) % current.card.prompts.count
-            question = Question(card: current.card, index: next)
-            mix.previous = question?.prompt.text
-            mix.lastChoice = false
+            advanceVariant(from: current, mix: &mix)
         }
         return events
     }

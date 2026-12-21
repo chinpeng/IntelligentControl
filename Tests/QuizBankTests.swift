@@ -27,27 +27,18 @@ final class QuizBankTests: XCTestCase {
         }
     }
 
-    func testStricterLimitAppliesAcrossRoundsIncludingEarlyGrades() throws {
-        for (grade, recall, limit, expected) in [
-            (4, 90, 45, 10), (5, 50, 15, 15), (6, 100, 50, 0),
-            (7, 50, 0, 0), (2, 60, 40, 20), (8, 50, 50, 50)
-        ] {
-            let bank = Bank(grade: grade, subjects: [.math], recall: recall, choiceLimit: limit)
-            var mix = Mix()
-            var choices = 0
-            for draw in 1...100 {
-                let previousChoice = mix.lastChoice
-                let question = try XCTUnwrap(mix.draw(bank))
-                if !question.options.isEmpty {
-                    XCTAssertFalse(previousChoice)
-                    XCTAssertEqual(Set(question.options).count, 4)
-                    XCTAssertEqual(question.options.filter(question.prompt.accepts).count, 1)
-                    choices += 1
-                }
-                XCTAssertLessThanOrEqual(choices * 100, expected * draw)
-            }
-            XCTAssertEqual(choices, expected)
-        }
+    func testOldTypedQuestionRetainsIdentityAndProgress() throws {
+        let question = Question(card: spelling, index: 0)
+        let json = try JSONEncoder().encode(question)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        old["options"] = [String]()
+        let decoded = try JSONDecoder().decode(Question.self, from: JSONSerialization.data(withJSONObject: old))
+        var quiz = Challenge(count: 3, solved: 2, mistakes: 1, hinted: true, question: decoded, feedback: spelling.hint)
+        var mix = Mix()
+        let original = quiz
+        try quiz.reissueLegacyQuestion(mix: &mix)
+        XCTAssertEqual(quiz, original)
+        XCTAssertEqual(quiz.question, question)
     }
 
     func testOfflineGradingRejectsHiddenKeysAndUndeclaredEquivalents() {
@@ -65,8 +56,7 @@ final class QuizBankTests: XCTestCase {
         var unsafe = spelling
         unsafe.id = UUID()
         unsafe.prompts[1].answer = "\u{200B}"
-        var bank = Bank(grade: 3, subjects: [.english], recall: 50, choiceLimit: 50,
-                        builtIn: false, custom: [unsafe])
+        var bank = Bank(grade: 3, subjects: [.english], builtIn: false, custom: [unsafe])
         XCTAssertTrue(bank.isValid, "Previously saved settings must remain readable for repair")
         var mix = Mix()
         var challenge = Challenge(count: 1)
@@ -83,36 +73,41 @@ final class QuizBankTests: XCTestCase {
         for _ in 1...10 {
             let question = try XCTUnwrap(mix.draw(bank))
             XCTAssertEqual(question.card, spelling)
-            XCTAssertTrue(question.options.isEmpty)
+            XCTAssertTrue(question.playable)
         }
     }
 
-    func testUnanswerablePendingChoiceIsReplacedWithoutScoringOrLosingProgress() throws {
+    func testLegacyQuestionCannotBeSubmittedBeforeReissueAndRetainsMistakes() throws {
         let bank = Bank(grade: 3, subjects: [.english], builtIn: false, custom: [spelling])
         var mix = Mix()
-        let invalid = Question(card: spelling, index: 0, options: ["dog", "bird", "fish", "duck"])
-        var quiz = Challenge(count: 2, solved: 1, mistakes: 1, hinted: true, question: invalid)
-        XCTAssertEqual(try quiz.submit(id: invalid.id, input: "bird", bank: bank, mix: &mix), [])
+        let old = Question(card: spelling, index: 0)
+        let json = try JSONEncoder().encode(old)
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        row["options"] = ["cat", "bird", "fish", "duck"]
+        let pending = try JSONDecoder().decode(Question.self, from: JSONSerialization.data(withJSONObject: row))
+        var quiz = Challenge(count: 2, solved: 1, mistakes: 1, hinted: true, question: pending)
+        XCTAssertThrowsError(try quiz.submit(id: old.id, input: "cat", bank: bank, mix: &mix))
+        try quiz.reissueLegacyQuestion(mix: &mix)
         XCTAssertEqual(quiz.solved, 1)
         let replacement = try XCTUnwrap(quiz.question)
-        XCTAssertNotEqual(replacement.id, invalid.id)
-        XCTAssertTrue(replacement.options.isEmpty)
+        XCTAssertNotEqual(replacement.id, old.id)
+        XCTAssertEqual(replacement.prompt.text, "狗的英文")
         XCTAssertThrowsError(try quiz.submit(id: replacement.id, input: "\u{200B}", bank: bank, mix: &mix))
         XCTAssertEqual(quiz.mistakes, 1)
         XCTAssertEqual(try quiz.submit(id: replacement.id, input: replacement.prompt.answer, bank: bank, mix: &mix),
                        [.afterHint])
     }
 
-    func testNumberPadAndGeneratedOptionsCanActuallySubmitAnAcceptedAnswer() throws {
+    func testNumberPadPreservesLeadingZerosAndRejectsUntypableAnswers() throws {
         var card = Card(grade: 3, subject: .math, hint: "保留前导零。", prompts: [
             Prompt(text: "一写成两位数", answer: "01"), Prompt(text: "二写成两位数", answer: "02")
         ], numeric: true)
-        var bank = Bank(grade: 3, subjects: [.math], recall: 50, choiceLimit: 50,
-                        builtIn: false, custom: [card])
+        var bank = Bank(grade: 3, subjects: [.math], builtIn: false, custom: [card])
         var mix = Mix()
         for _ in 1...4 {
             let question = try XCTUnwrap(mix.draw(bank))
-            XCTAssertTrue(question.options.isEmpty, "Converting 01 to option 1 changes the declared answer")
+            XCTAssertTrue(question.prompt.accepts(question.prompt.answer))
+            XCTAssertFalse(question.prompt.accepts(String(question.prompt.answer.dropFirst())))
         }
         card.prompts[1].answer = "1/2"
         bank.custom = [card]
@@ -120,27 +115,25 @@ final class QuizBankTests: XCTestCase {
     }
 
     func testRepeatedMissesKeepKnowledgePointAndDoNotCountAsFirstRight() throws {
-        let bank = Bank(grade: 3, subjects: [.math], recall: 50, choiceLimit: 50, count: 2, hints: false)
+        let bank = Bank(grade: 3, subjects: [.math], count: 2, hints: false)
         var mix = Mix()
         var quiz = Challenge(count: bank.count)
         quiz.prepare(bank: bank, mix: &mix)
         let first = try XCTUnwrap(quiz.question)
         XCTAssertEqual(try quiz.submit(id: first.id, input: first.prompt.answer, bank: bank, mix: &mix), [.firstRight])
         quiz.prepare(bank: bank, mix: &mix)
-        let choice = try XCTUnwrap(quiz.question)
-        let miss = try XCTUnwrap(choice.options.first { !choice.prompt.accepts($0) })
-        XCTAssertEqual(try quiz.submit(id: choice.id, input: miss, bank: bank, mix: &mix), [.choice, .firstWrong])
+        let missed = try XCTUnwrap(quiz.question)
+        XCTAssertEqual(try quiz.submit(id: missed.id, input: "0", bank: bank, mix: &mix), [.firstWrong])
         XCTAssertNotNil(quiz.feedback)
         XCTAssertFalse(quiz.hinted)
         for _ in 1...3 {
             let variant = try XCTUnwrap(quiz.question)
-            XCTAssertEqual(variant.card, choice.card)
-            XCTAssertTrue(variant.options.isEmpty)
+            XCTAssertEqual(variant.card, missed.card)
             XCTAssertThrowsError(try quiz.submit(id: variant.id, input: variant.prompt.answer, bank: bank, mix: &mix))
             quiz.feedback = nil
-            XCTAssertThrowsError(try quiz.submit(id: choice.id, input: choice.prompt.answer, bank: bank, mix: &mix))
+            XCTAssertThrowsError(try quiz.submit(id: missed.id, input: missed.prompt.answer, bank: bank, mix: &mix))
             XCTAssertEqual(try quiz.submit(id: variant.id, input: "0", bank: bank, mix: &mix), [.wrongAgain, .hint])
-            XCTAssertEqual(quiz.feedback, choice.card.hint)
+            XCTAssertEqual(quiz.feedback, missed.card.hint)
             XCTAssertNotEqual(variant.prompt.text, quiz.question?.prompt.text)
             XCTAssertFalse(quiz.completed)
         }

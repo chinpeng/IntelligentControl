@@ -227,8 +227,6 @@ final class ControlTests: XCTestCase {
         var bank = Bank()
         bank.grade = 5
         bank.subjects = [.math]
-        bank.recall = 50
-        bank.choiceLimit = 50
         bank.count = 2
         try runCommand(.updateBank(bank))
         var state = try runCommand(.configure(apps, 5))
@@ -237,25 +235,24 @@ final class ControlTests: XCTestCase {
             let pending = try callback.perform(.threshold(id), now: now)
             XCTAssertEqual(try callback.perform(.threshold(id), now: now), pending)
             XCTAssertEqual(try runCommand(.refresh(authorized: true)), pending)
-            let recall = try XCTUnwrap(pending.quiz?.question)
-            XCTAssertTrue(recall.options.isEmpty)
-            let second = try runCommand(.answer(recall.id, recall.prompt.answer))
-            XCTAssertThrowsError(try runCommand(.answer(recall.id, recall.prompt.answer)))
-            let choice = try XCTUnwrap(second.quiz?.question)
-            XCTAssertEqual(choice.options.count, 4)
-            let wrong = try XCTUnwrap(choice.options.first { !choice.prompt.accepts($0) })
-            try runCommand(.answer(choice.id, wrong))
+            let first = try XCTUnwrap(pending.quiz?.question)
+            let second = try runCommand(.answer(first.id, first.prompt.answer))
+            XCTAssertThrowsError(try runCommand(.answer(first.id, first.prompt.answer)))
+            let missed = try XCTUnwrap(second.quiz?.question)
+            try runCommand(.answer(missed.id, "0"))
             db = try Store(directory: folder, monitor: recorder, create: false)
             let variant = try XCTUnwrap(runCommand(.nextVariant).quiz?.question)
-            for option in choice.options { XCTAssertThrowsError(try runCommand(.answer(choice.id, option))) }
+            XCTAssertThrowsError(try runCommand(.answer(missed.id, missed.prompt.answer)))
             XCTAssertEqual(recorder.shielded, apps)
-            XCTAssertTrue(variant.options.isEmpty)
+            XCTAssertEqual(variant.card, missed.card)
+            XCTAssertNotEqual(variant.prompt, missed.prompt)
             state = try runCommand(.answer(variant.id, variant.prompt.answer))
             XCTAssertNotEqual(state.activity, id)
             XCTAssertEqual(try callback.perform(.threshold(id), now: now), state)
             XCTAssertEqual(state.phase, .idle)
             XCTAssertEqual(state.stats.firstAttempts, round * 2)
-            for record in [Record.threshold, .choice, .hint, .firstRight, .firstWrong, .afterHint, .variant] {
+            XCTAssertEqual(state.stats[.legacyChoice], 0)
+            for record in [Record.threshold, .hint, .firstRight, .firstWrong, .afterHint, .variant] {
                 XCTAssertEqual(state.stats[record], round, record.rawValue)
             }
             XCTAssertTrue(recorder.shielded.isEmpty)
@@ -281,28 +278,6 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(result.stats[.afterHint], 1)
         XCTAssertEqual(result.stats[.variant], 1)
         XCTAssertEqual(result.stats[.hint], 1)
-    }
-
-    func testChoiceCannotBeRetried() throws {
-        var bank = Bank()
-        bank.grade = 5
-        bank.subjects = [.math]
-        bank.recall = 50
-        bank.choiceLimit = 50
-        bank.count = 2
-        try runCommand(.updateBank(bank))
-        let q = try XCTUnwrap(trigger().quiz?.question)
-        let second = try runCommand(.answer(q.id, q.prompt.answer))
-        XCTAssertEqual(recorder.shielded, apps)
-        let pick = try XCTUnwrap(second.quiz?.question)
-        XCTAssertEqual(pick.options.count, 4)
-        let wrong = try XCTUnwrap(pick.options.first { !pick.prompt.accepts($0) })
-        try runCommand(.answer(pick.id, wrong))
-        let variant = try runCommand(.nextVariant)
-        XCTAssertEqual(variant.stats[.choice], 1)
-        XCTAssertEqual(variant.quiz?.question?.options, [])
-        XCTAssertThrowsError(try runCommand(.answer(pick.id, pick.prompt.answer)))
-        XCTAssertEqual(recorder.shielded, apps)
     }
 
     func testNoBankAndGuardianPass() throws {
@@ -447,7 +422,7 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(Prompt(text: "x", answer: "好|").accepts(" "))
     }
 
-    func testGradeCoverageAndChoiceLimit() throws {
+    func testGradesUseOnlyTypedAnswersAcrossRounds() throws {
         for grade in 1...9 {
             var bank = Bank()
             bank.grade = grade
@@ -455,18 +430,13 @@ final class ControlTests: XCTestCase {
             bank.subjects.insert(.english)
             XCTAssertEqual(bank.pool.count, 3)
             var mix = Mix()
-            var choices = 0
-            for _ in 1...100 {
-                let previous = mix.lastChoice
+            for _ in 1...20 {
                 let next = try XCTUnwrap(mix.draw(bank))
-                if !next.options.isEmpty {
-                    XCTAssertFalse(previous)
-                    XCTAssertEqual(Set(next.options).count, 4)
-                    XCTAssertTrue(next.options.contains(next.prompt.answer))
-                    choices += 1
-                }
+                XCTAssertTrue(next.playable)
+                let encoded = try JSONEncoder().encode(next)
+                let row = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+                XCTAssertEqual(Set(row.keys), ["id", "card", "index"])
             }
-            XCTAssertEqual(choices, grade < 3 ? 10 : 20)
         }
     }
 }

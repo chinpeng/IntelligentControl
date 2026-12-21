@@ -85,7 +85,7 @@ final class HardeningTests: XCTestCase {
         XCTAssertThrowsError(try send(.answer(stale.id, stale.prompt.answer)))
         let repaired = try send(.updateBank(bank))
         let fresh = try XCTUnwrap(repaired.quiz?.question)
-        XCTAssertTrue(fresh.options.isEmpty)
+        XCTAssertTrue(fresh.playable)
         XCTAssertThrowsError(try send(.answer(stale.id, stale.prompt.answer)))
         XCTAssertEqual(monitor.shielded, ["A"])
         XCTAssertEqual(monitor.clears, 0)

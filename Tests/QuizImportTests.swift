@@ -33,6 +33,7 @@ final class QuizImportTests: XCTestCase {
             XCTAssertEqual(updated.pool.count, 4)
             XCTAssertTrue(updated.custom[1].prompts[0].accepts("７"))
             XCTAssertTrue(updated.custom[1].prompts[0].accepts("七"))
+            XCTAssertFalse(updated.custom[1].prompts[0].accepts("7|七"))
             XCTAssertEqual(updated.custom[2].prompts[0].text, "请填空：\"Hello, ____!\"（世界）")
         }
     }
@@ -116,17 +117,16 @@ final class QuizImportTests: XCTestCase {
     }
 
     func testImportedCardsUseExistingScopeOfflineGradingAndHintedVariant() throws {
-        let scope = Bank(grade: 3, subjects: [.math], recall: 90, choiceLimit: 5, count: 2, builtIn: false)
+        let scope = Bank(grade: 3, subjects: [.math], count: 2, builtIn: false)
         var bank = try preview([spelling], bank: scope).appending(to: scope)
-        XCTAssertEqual(bank, Bank(grade: 3, subjects: [.math], recall: 90, choiceLimit: 5,
-                                  count: 2, builtIn: false, custom: bank.custom))
+        XCTAssertEqual(bank, Bank(grade: 3, subjects: [.math], count: 2, builtIn: false, custom: bank.custom))
         XCTAssertTrue(bank.pool.isEmpty)
         bank.subjects.insert(.english)
         var mix = Mix()
         var challenge = Challenge(count: bank.count)
         challenge.prepare(bank: bank, mix: &mix)
         let first = try XCTUnwrap(challenge.question)
-        XCTAssertTrue(first.options.isEmpty)
+        XCTAssertTrue(first.playable)
         XCTAssertEqual(try challenge.submit(id: first.id, input: "wrong", bank: bank, mix: &mix), [.firstWrong, .hint])
         XCTAssertEqual(challenge.feedback, "填单数。")
         let variant = try XCTUnwrap(challenge.question)

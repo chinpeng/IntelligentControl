@@ -18,6 +18,8 @@ final class QuizImportFlowTests: XCTestCase {
         tap("进入家长页")
         tap("题库和出题规则")
         XCTAssertTrue(app.navigationBars["题库与规则"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '口算、填空和简答'")).firstMatch.exists)
+        XCTAssertFalse(app.steppers.matching(NSPredicate(format: "label CONTAINS '单选' OR label CONTAINS '主动回忆'")).firstMatch.exists)
         if !app.buttons["导出 CSV 模板"].exists || !app.buttons["导出 CSV 模板"].isHittable { app.swipeUp() }
     }
 
@@ -29,6 +31,8 @@ final class QuizImportFlowTests: XCTestCase {
     }
 
     private func pickFile() {
+        let button = app.buttons["从 CSV 导入题库"]
+        if !button.exists || !button.isHittable { app.swipeUp(velocity: .slow) }
         tap("从 CSV 导入题库")
         let local = app.cells["DOC.sidebar.item.我的iPad"]
         XCTAssertTrue(local.waitForExistence(timeout: 10), app.debugDescription)
@@ -53,7 +57,7 @@ final class QuizImportFlowTests: XCTestCase {
         if !local.isSelected { local.tap() }
         filename.tap()
         filename.typeText(String(run.prefix(8)))
-        tap("隐藏键盘")
+        // The Files save button stays visible with either a hardware or software keyboard.
         tap("DOCPicker.actionButton")
         XCTAssertTrue(filename.waitForNonExistence(timeout: 8), app.debugDescription)
         pickFile()

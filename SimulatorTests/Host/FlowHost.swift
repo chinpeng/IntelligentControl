@@ -68,8 +68,6 @@ enum AppRuntime {
             var bank = Bank()
             bank.grade = 3
             bank.subjects = [.math]
-            bank.recall = 50
-            bank.choiceLimit = 50
             bank.count = 2
             _ = try store.perform(.refresh(authorized: true), now: now)
             _ = try store.perform(.updateBank(bank), now: now)

@@ -78,6 +78,59 @@ final class ReportsStorageTests: XCTestCase {
         return try XCTUnwrap(send(.threshold(round)).quiz?.question)
     }
 
+    func testLegacySelectionIsReissuedOnceAndOldTapsCannotUnlock() throws {
+        let card = Card(grade: 1, subject: .math, hint: "加法", prompts: [
+            Prompt(text: "1 + 2", answer: "3"), Prompt(text: "4 + 5", answer: "9")
+        ], numeric: true)
+        let bank = Bank(subjects: [.math], count: 2, builtIn: false, custom: [card])
+        try send(.updateBank(bank))
+        let first = try pendingQuestion()
+        let pending = try send(.answer(first.id, first.prompt.answer))
+        let old = try XCTUnwrap(pending.quiz?.question)
+        try execute("""
+            UPDATE control SET payload = CAST(json_set(CAST(payload AS TEXT),
+                '$.bank.recall', 50, '$.bank.choiceLimit', 50,
+                '$.mix.credit', 150, '$.mix.lastChoice', json('true'),
+                '$.quiz.question.options', json_array('1','2','3','9'),
+                '$.stats.counts[#]', 'choice', '$.stats.counts[#]', 1) AS BLOB);
+            INSERT INTO history VALUES (0, 'choice');
+            """)
+        let history = try column("SELECT kind FROM history ORDER BY rowid")
+        let payload = try column("SELECT hex(payload) FROM control")
+        XCTAssertThrowsError(try send(.answer(old.id, old.prompt.answer)))
+        try execute("CREATE TRIGGER skip BEFORE UPDATE ON control BEGIN SELECT RAISE(IGNORE); END")
+        XCTAssertThrowsError(try send(.refresh(authorized: true)))
+        XCTAssertEqual(try column("SELECT hex(payload) FROM control"), payload)
+        XCTAssertEqual(monitor.shielded, ["A"])
+        try execute("DROP TRIGGER skip")
+
+        let restored = try send(.refresh(authorized: true))
+        let fresh = try XCTUnwrap(restored.quiz?.question)
+        XCTAssertEqual(restored.phase, .pending)
+        XCTAssertEqual(restored.quiz?.solved, 1)
+        XCTAssertEqual(restored.bank, bank)
+        XCTAssertEqual(restored.activity, pending.activity)
+        XCTAssertEqual(restored.stats[.legacyChoice], 1)
+        XCTAssertEqual(restored.stats.firstAttempts, 1)
+        XCTAssertEqual(fresh.card, old.card)
+        XCTAssertNotEqual(fresh.prompt, old.prompt)
+        XCTAssertNotEqual(fresh.id, old.id)
+        let json = try XCTUnwrap(column("SELECT CAST(payload AS TEXT) FROM control").first)
+        for key in ["options", "recall", "choiceLimit", "credit", "lastChoice"] {
+            XCTAssertFalse(json.contains("\"\(key)\""))
+        }
+        store = try Store(directory: folder, monitor: monitor, create: false)
+        XCTAssertEqual(try send(.refresh(authorized: true)), restored)
+        for input in ["1", "2", "3", "9"] { XCTAssertThrowsError(try send(.answer(old.id, input))) }
+        XCTAssertEqual(try column("SELECT kind FROM history ORDER BY rowid"), history)
+        XCTAssertEqual(monitor.shielded, ["A"])
+        let solved = try send(.answer(fresh.id, fresh.prompt.answer))
+        XCTAssertEqual(solved.phase, .idle)
+        XCTAssertEqual(solved.stats[.firstRight], 2)
+        XCTAssertEqual(solved.stats[.legacyChoice], 1)
+        XCTAssertEqual(try column("SELECT kind FROM history WHERE kind='choice'"), ["choice"])
+    }
+
     func testScoresAndEventsCommitImmediatelyWithoutCheckpoint() throws {
         XCTAssertEqual(try column("PRAGMA journal_mode"), ["wal"])
         let first = try pendingQuestion()

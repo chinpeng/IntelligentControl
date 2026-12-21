@@ -262,25 +262,17 @@ private struct Exercise: View {
 
     var body: some View {
         Text(question.prompt.text).font(.largeTitle.bold())
-        if question.options.isEmpty {
-            // Keep submit beside the focused field above the landscape keyboard.
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
-            layout {
-                TextField("在这里填写", text: $answer)
-                    .font(.title2).textFieldStyle(.roundedBorder)
-                    .keyboardType(question.card.numeric ? .numberPad : .default)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .submitLabel(.done).onSubmit(submitAnswer)
-                Button("提交答案", action: submitAnswer)
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(Prompt.normalize(answer).isEmpty)
-            }
-        } else {
-            ForEach(question.options, id: \.self) { option in
-                Button { submit(.answer(question.id, option)) } label: {
-                    Text(option).font(.title2).frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered)
-            }
+        // Keep submit beside the focused field above the landscape keyboard.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+        layout {
+            TextField("在这里填写", text: $answer)
+                .font(.title2).textFieldStyle(.roundedBorder)
+                .keyboardType(question.card.numeric ? .numberPad : .default)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .submitLabel(.done).onSubmit(submitAnswer)
+            Button("提交答案", action: submitAnswer)
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(Prompt.normalize(answer).isEmpty)
         }
     }
 }

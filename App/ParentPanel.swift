@@ -270,7 +270,6 @@ private struct Reports: View {
                 LabeledContent("无提示重试答对", value: "\(stats[.afterRetry])")
                 LabeledContent("答错", value: "\(stats[.firstWrong] + stats[.wrongAgain])")
                 LabeledContent("提示 / 变式", value: "\(stats[.hint]) / \(stats[.variant])")
-                LabeledContent("单选作答", value: "\(stats[.choice])")
                 LabeledContent("家长跳过 / 豁免", value: "\(stats[.parentPass]) / \(stats[.exemption])")
             }
             Section("今天 · 系统报告（勾选的应用）") {

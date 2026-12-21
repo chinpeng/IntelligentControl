@@ -38,14 +38,12 @@ struct BankEditor: View {
             }
             Section {
                 Stepper("每次 \(bank.count) 题", value: $bank.count, in: 1...10)
-                Stepper("主动回忆至少 \(bank.recall)%", value: $bank.recall, in: 50...100, step: 5)
-                Stepper("单选上限 \(bank.choiceLimit)%", value: $bank.choiceLimit, in: 0...50, step: 5)
                 Toggle("第一次答错就提示", isOn: $bank.hints)
             } footer: {
-                Text("建议 1 题、回忆 80%、单选至多 20%，取较严限制。一二年级单选比例再减半。连续出错会提示。已开始的练习保留进度和原定题量。")
+                Text("口算、填空和简答都需要自己输入答案。答错后换同知识点的变式，连续出错会提示。已开始的练习保留进度和原定题量。")
             }
             importSection
-            Section("自编短填空 · \(bank.grade) 年级") {
+            Section("自编题 · \(bank.grade) 年级") {
                 Picker("科目", selection: $subject) {
                     ForEach(Subject.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -57,7 +55,7 @@ struct BankEditor: View {
                 TextField("同知识点的不同变式题干", text: $variant.text)
                 TextField("变式标准答案", text: $variant.answer)
                 TextField("提示（不要直接写答案）", text: $hint)
-                Text("请在题干写明允许的答案形式。用 | 分隔等价写法，例如 1|2/2，标点也需明确列出。请自行核对准确性。")
+                Text("请写需要独立作答的题干，不列备选答案。用 | 分隔等价写法，例如 1|2/2，仅用于判分，不展示给孩子。请自行核对准确性。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if !draft.readable {
                     Text("含不可见字符，请重新输入题目、答案或提示。").foregroundStyle(.orange)
@@ -145,7 +143,7 @@ struct BankEditor: View {
         } header: {
             Text("批量导入 · 自编题 \(bank.custom.count)/\(Bank.customLimit) 组")
         } footer: {
-            Text("用 Numbers 或 Excel 替换示例，保留表头，导出 UTF-8 CSV（最多 1 MB、\(QuizImport.rowLimit) 行题目）。每行填年级 1–9、科目（语文/数学/英语）、题干和答案、同知识点的不同变式和答案、提示。等价答案用 | 分隔。")
+            Text("用 Numbers 或 Excel 替换示例，保留表头，导出 UTF-8 CSV（最多 1 MB、\(QuizImport.rowLimit) 行题目）。每行填年级 1–9、科目（语文/数学/英语）、题干和答案、同知识点的不同变式和答案、提示。题干不列备选答案。等价答案用 | 分隔，仅用于判分。")
         }
     }
 
