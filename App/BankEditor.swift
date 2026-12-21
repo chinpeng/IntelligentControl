@@ -11,6 +11,10 @@ struct BankEditor: View {
     @State private var subject = Subject.chinese
     @State private var error: String?
     @State private var busy = false
+    @State private var exporting = false
+    @State private var picking = false
+    @State private var preview: QuizImport?
+    @State private var message: String?
 
     private var draft: Card {
         Card(grade: bank.grade, subject: subject, hint: hint, prompts: [original, variant])
@@ -40,7 +44,7 @@ struct BankEditor: View {
             } footer: {
                 Text("建议 1 题、回忆 80%、单选至多 20%，取较严限制。一二年级单选比例再减半。连续出错会提示。已开始的练习保留进度和原定题量。")
             }
-            ImportSection(bank: $bank, busy: $busy)
+            importSection
             Section("自编短填空 · \(bank.grade) 年级") {
                 Picker("科目", selection: $subject) {
                     ForEach(Subject.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -92,48 +96,8 @@ struct BankEditor: View {
                 }
             }.disabled(busy)
         }
-    }
-}
-
-private struct QuizTemplate: Transferable {
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .commaSeparatedText) { _ in QuizImport.template }
-    }
-}
-
-private struct ImportSection: View {
-    @EnvironmentObject private var model: AppModel
-    @Binding var bank: Bank
-    @Binding var busy: Bool
-    @State private var exporting = false
-    @State private var picking = false
-    @State private var preview: QuizImport?
-    @State private var message: String?
-
-    private var unsavedCards: Bool { bank.custom != model.state?.bank.custom }
-
-    var body: some View {
-        Section {
-            Button("导出 CSV 模板", systemImage: "square.and.arrow.up") {
-                message = nil
-                exporting = true
-            }
-            Button("从 CSV 导入题库", systemImage: "square.and.arrow.down") {
-                message = nil
-                picking = true
-            }.disabled(unsavedCards)
-            if unsavedCards {
-                Text("自编题清单有改动，请先保存，再回来导入。").foregroundStyle(.secondary)
-            } else if busy {
-                ProgressView()
-            } else if let message {
-                Text(message)
-            }
-        } header: {
-            Text("批量导入 · 自编题 \(bank.custom.count)/\(Bank.customLimit) 组")
-        } footer: {
-            Text("用 Numbers 或 Excel 替换示例，保留表头，导出 UTF-8 CSV（最多 1 MB、\(QuizImport.rowLimit) 行题目）。每行填年级 1–9、科目（语文/数学/英语）、题干和答案、同知识点的不同变式和答案、提示。等价答案用 | 分隔。")
-        }
+        // A Section can apply presentation modifiers to each of its rows.
+        // Use one stable presenter for the Files dialogs and the preview.
         .fileExporter(isPresented: $exporting, item: QuizTemplate(), contentTypes: [.commaSeparatedText],
                       defaultFilename: "答题时光题库模板") { result in
             if case .failure(let error) = result { message = "导出失败：\(error.localizedDescription)" }
@@ -160,6 +124,31 @@ private struct ImportSection: View {
         }
     }
 
+    private var importSection: some View {
+        let unsavedCards = bank.custom != model.state?.bank.custom
+        return Section {
+            Button("导出 CSV 模板", systemImage: "square.and.arrow.up") {
+                message = nil
+                exporting = true
+            }
+            Button("从 CSV 导入题库", systemImage: "square.and.arrow.down") {
+                message = nil
+                picking = true
+            }.disabled(unsavedCards)
+            if unsavedCards {
+                Text("自编题清单有改动，请先保存，再回来导入。").foregroundStyle(.secondary)
+            } else if busy {
+                ProgressView()
+            } else if let message {
+                Text(message)
+            }
+        } header: {
+            Text("批量导入 · 自编题 \(bank.custom.count)/\(Bank.customLimit) 组")
+        } footer: {
+            Text("用 Numbers 或 Excel 替换示例，保留表头，导出 UTF-8 CSV（最多 1 MB、\(QuizImport.rowLimit) 行题目）。每行填年级 1–9、科目（语文/数学/英语）、题干和答案、同知识点的不同变式和答案、提示。等价答案用 | 分隔。")
+        }
+    }
+
     nonisolated private static func read(_ url: URL, bank: Bank) throws -> QuizImport {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -171,6 +160,12 @@ private struct ImportSection: View {
         if let error { throw error }
         guard let result else { throw ControlError("文件不可用，请先保存到本机。") }
         return try result.get()
+    }
+}
+
+private struct QuizTemplate: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .commaSeparatedText) { _ in QuizImport.template }
     }
 }
 
