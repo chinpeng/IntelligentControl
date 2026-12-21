@@ -1,0 +1,17 @@
+// Override IC_BUNDLE_ID and DEVELOPMENT_TEAM in Config/Local.xcconfig.
+IC_BUNDLE_ID = com.chinpeng.IntelligentControl
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"
+IC_GROUP = group.$(IC_BUNDLE_ID)
+CODE_SIGN_STYLE = Automatic
+IPHONEOS_DEPLOYMENT_TARGET = 17.4
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 2
+SUPPORTS_MACCATALYST = NO
+GENERATE_INFOPLIST_FILE = YES
+SWIFT_VERSION = 5.0
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+CODE_SIGN_ENTITLEMENTS = Config/Family.entitlements
